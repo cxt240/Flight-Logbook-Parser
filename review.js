@@ -100,7 +100,8 @@ function applyDraft(draft) {
   state.year = draft.year || "";
   yearInput.value = state.year;
   state.aircraft = draft.aircraft || [];
-  state.flights = (draft.flights || []).map((flight) => ({
+  state.flights = (draft.flights || []).map((flight, index) => ({
+    pageRow: index,
     date: flight.date || "",
     aircraftId: flight.aircraftId || "",
     from: flight.from || "",
@@ -304,6 +305,7 @@ function highlightAirportCells() {
     if (input) input.closest("td").classList.add("cell-hit");
   }
   renderPhotoMarks();
+  updateCellTools();
 }
 
 function renderPhotoMarks() {
@@ -314,8 +316,9 @@ function renderPhotoMarks() {
   const aircraftIds = selectedAircraftIds();
   const leftRows = state.layout?.left?.rows || [];
   const rightRows = state.layout?.right?.rows || [];
+  const selectedFlight = state.selectedCell ? state.flights[state.selectedCell.flight] : null;
   leftSvg.innerHTML = leftRows.map((row, index) => {
-    const flight = state.flights[index];
+    const flight = state.flights.find((item) => item.pageRow === index);
     if (!flight) return "";
     const marks = [];
     if (codes.size > 0) {
@@ -326,14 +329,14 @@ function renderPhotoMarks() {
     if (aircraftIds.size > 0 && aircraftIds.has((flight.aircraftId || "").trim().toUpperCase())) {
       marks.push(polygonMarkup(row.aircraftId));
     }
-    if (state.selectedCell && state.selectedCell.flight === index) {
+    if (selectedFlight && selectedFlight.pageRow === index) {
       const field = state.selectedCell.field === "route" ? ["from", "to"] : [state.selectedCell.field];
       field.forEach((key) => marks.push(polygonMarkup(row[key])));
     }
     return marks.join("");
   }).join("");
   rightSvg.innerHTML = rightRows.map((row, index) => {
-    if (!state.selectedCell || state.selectedCell.flight !== index) return "";
+    if (!selectedFlight || selectedFlight.pageRow !== index) return "";
     return polygonMarkup(row[state.selectedCell.field]);
   }).join("");
 }
@@ -439,9 +442,31 @@ function renderAircraft() {
   `).join("");
 }
 
+function blankFlight() {
+  return {
+    pageRow: null, date: "", aircraftId: "", from: "", route: "", to: "", total: "", dual: "", landings: "",
+    pic: "", night: "", solo: "", xc: "", remarks: "", flags: [],
+  };
+}
+
+function updateCellTools() {
+  const tools = document.querySelector("#cellTools");
+  const label = document.querySelector("#cellToolsLabel");
+  if (!state.selectedCell) {
+    tools.hidden = true;
+    return;
+  }
+  tools.hidden = false;
+  label.textContent = `Selected row ${state.selectedCell.flight + 1}, ${state.selectedCell.field}.`;
+}
+
 function renderFlights() {
   flightBody.innerHTML = state.flights.map((flight, index) => `
-    <tr>
+    <tr data-flight-row="${index}">
+      <td class="row-tools">
+        <button type="button" class="secondary" draggable="true" data-drag-row="${index}">Drag</button>
+        <button type="button" class="secondary" data-insert="${index}">Insert below</button>
+      </td>
       <td class="date ${flight.flags?.includes("date") ? "flag" : ""}"><input data-flight="${index}" data-key="date" value="${flight.date}"></td>
       <td class="${flight.flags?.includes("aircraftId") ? "flag" : ""}"><input data-flight="${index}" data-key="aircraftId" value="${flight.aircraftId}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="from" value="${flight.from}"></td>
@@ -665,11 +690,45 @@ document.body.addEventListener("click", (event) => {
   if (event.target.dataset.flight) {
     selectFlightCell(Number(event.target.dataset.flight), event.target.dataset.key);
   }
+  if (event.target.dataset.insert !== undefined) {
+    state.flights.splice(Number(event.target.dataset.insert) + 1, 0, blankFlight());
+    render();
+  }
   const remove = event.target.dataset.remove;
   if (remove !== undefined) {
     state.flights.splice(Number(remove), 1);
     render();
   }
+});
+
+let dragFlightIndex = null;
+flightBody.addEventListener("dragstart", (event) => {
+  const handle = event.target.closest("[data-drag-row]");
+  if (!handle) return;
+  dragFlightIndex = Number(handle.dataset.dragRow);
+  handle.closest("tr").classList.add("dragging-row");
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", String(dragFlightIndex));
+});
+flightBody.addEventListener("dragover", (event) => {
+  if (dragFlightIndex === null) return;
+  event.preventDefault();
+});
+flightBody.addEventListener("drop", (event) => {
+  const row = event.target.closest("[data-flight-row]");
+  if (dragFlightIndex === null || !row) return;
+  event.preventDefault();
+  const targetIndex = Number(row.dataset.flightRow);
+  if (targetIndex === dragFlightIndex) return;
+  const [moved] = state.flights.splice(dragFlightIndex, 1);
+  state.flights.splice(targetIndex, 0, moved);
+  dragFlightIndex = null;
+  state.selectedCell = null;
+  render();
+});
+flightBody.addEventListener("dragend", () => {
+  dragFlightIndex = null;
+  document.querySelectorAll("tr.dragging-row").forEach((row) => row.classList.remove("dragging-row"));
 });
 
 ocrBtn.addEventListener("click", () => {
@@ -689,10 +748,111 @@ document.querySelector("#resetBtn").addEventListener("click", () => {
 });
 
 document.querySelector("#addFlightBtn").addEventListener("click", () => {
-  state.flights.push({
-    date: "", aircraftId: "", from: "", route: "", to: "", total: "", dual: "", landings: "",
-    pic: "", night: "", solo: "", xc: "", remarks: "", flags: [],
+  state.flights.push(blankFlight());
+  render();
+});
+
+const ocrModal = document.querySelector("#ocrModal");
+const ocrDraw = document.querySelector("#ocrDraw");
+const ocrDrawImage = document.querySelector("#ocrDrawImage");
+const ocrBox = document.querySelector("#ocrBox");
+const ocrModalResult = document.querySelector("#ocrModalResult");
+const ocrApplyBtn = document.querySelector("#ocrApplyBtn");
+let drawStart = null;
+let drawBox = null;
+let ocrModalText = "";
+
+function cellSide(field) {
+  return ["dual", "remarks", "pic", "night", "solo", "xc", "landings"].includes(field) ? "right" : "left";
+}
+
+function openReocr() {
+  if (!state.selectedCell) return;
+  const side = cellSide(state.selectedCell.field);
+  const image = side === "left" ? photoLeft : photoRight;
+  if (!image.getAttribute("src")) {
+    state.status = `Upload the ${side} page before re-OCR.`;
+    statusEl.textContent = state.status;
+    return;
+  }
+  ocrDrawImage.src = image.src;
+  ocrBox.hidden = true;
+  drawBox = null;
+  ocrModalText = "";
+  ocrApplyBtn.disabled = true;
+  ocrModalResult.textContent = `Draw a box around row ${state.selectedCell.flight + 1} ${state.selectedCell.field}, then read the cell.`;
+  document.querySelector("#ocrModalHint").textContent = `Drawing on the ${side} page for row ${state.selectedCell.flight + 1} ${state.selectedCell.field}.`;
+  ocrModal.hidden = false;
+}
+
+function drawPoint(event) {
+  const rect = ocrDrawImage.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+    y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+  };
+}
+
+function showDrawBox(box) {
+  ocrBox.hidden = false;
+  ocrBox.style.left = `${Math.min(box.x0, box.x1) * 100}%`;
+  ocrBox.style.top = `${Math.min(box.y0, box.y1) * 100}%`;
+  ocrBox.style.width = `${Math.abs(box.x1 - box.x0) * 100}%`;
+  ocrBox.style.height = `${Math.abs(box.y1 - box.y0) * 100}%`;
+}
+
+ocrDraw.addEventListener("pointerdown", (event) => {
+  drawStart = drawPoint(event);
+  drawBox = { x0: drawStart.x, y0: drawStart.y, x1: drawStart.x, y1: drawStart.y };
+  showDrawBox(drawBox);
+  ocrDraw.setPointerCapture(event.pointerId);
+});
+ocrDraw.addEventListener("pointermove", (event) => {
+  if (!drawStart) return;
+  const point = drawPoint(event);
+  drawBox = { x0: drawStart.x, y0: drawStart.y, x1: point.x, y1: point.y };
+  showDrawBox(drawBox);
+});
+ocrDraw.addEventListener("pointerup", () => {
+  drawStart = null;
+});
+
+document.querySelector("#reocrBtn").addEventListener("click", openReocr);
+document.querySelector("#ocrModalClose").addEventListener("click", () => {
+  ocrModal.hidden = true;
+});
+document.querySelector("#ocrReadBtn").addEventListener("click", async () => {
+  if (!drawBox || Math.abs(drawBox.x1 - drawBox.x0) < 0.01 || Math.abs(drawBox.y1 - drawBox.y0) < 0.01) {
+    ocrModalResult.textContent = "Draw a box around the cell first.";
+    return;
+  }
+  ocrModalResult.textContent = "Reading the drawn cell...";
+  const response = await fetch("/api/ocr-region", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      side: cellSide(state.selectedCell.field),
+      x0: drawBox.x0,
+      y0: drawBox.y0,
+      x1: drawBox.x1,
+      y1: drawBox.y1,
+    }),
   });
+  const result = await response.json();
+  if (!response.ok || result.error) {
+    ocrModalResult.textContent = result.error || "Cell OCR failed.";
+    return;
+  }
+  ocrModalText = result.text || "";
+  ocrApplyBtn.disabled = !ocrModalText;
+  ocrModalResult.textContent = ocrModalText ? `Read: ${ocrModalText}` : "No text found in that box.";
+});
+document.querySelector("#ocrApplyBtn").addEventListener("click", () => {
+  if (!state.selectedCell || !ocrModalText) return;
+  const flight = state.flights[state.selectedCell.flight];
+  flight[state.selectedCell.field] = ocrModalText;
+  flight.flags = (flight.flags || []).filter((flag) => flag !== state.selectedCell.field);
+  ocrModal.hidden = true;
   render();
 });
 
@@ -712,7 +872,7 @@ Promise.all([
     state.templateText = "";
     previewEl.textContent = "The ForeFlight template did not load. Export is blocked until templates/logbook_template_faa_1.csv is available.";
   }
-  showPages(pages.pages || []);
+  showPages(pages);
   applyDraft(draft);
   render();
 }).catch(() => {
@@ -720,8 +880,14 @@ Promise.all([
 });
 
 function showPages(pages) {
-  if (pages[0]) photoLeft.src = `${pages[0]}?t=${Date.now()}`;
-  if (pages[1]) photoRight.src = `${pages[1]}?t=${Date.now()}`;
+  const left = pages.left || "";
+  const right = pages.right || "";
+  if (left) photoLeft.src = `${left}?t=${Date.now()}`;
+  else photoLeft.removeAttribute("src");
+  if (right) photoRight.src = `${right}?t=${Date.now()}`;
+  else photoRight.removeAttribute("src");
+  photoLeft.closest("figure").classList.toggle("empty", !left);
+  photoRight.closest("figure").classList.toggle("empty", !right);
   photoLeft.onload = () => {
     applyPhotoZoom(Number(document.querySelector("#photoZoom").value) / 100);
   };
@@ -749,10 +915,17 @@ async function uploadPage(side, file) {
     statusEl.textContent = state.status;
     return;
   }
-  const pages = await fetch("/api/pages").then((item) => item.json());
-  showPages(pages.pages || []);
   showSide(side);
-  state.status = `${side === "left" ? "Left" : "Right"} page uploaded. Run OCR when both pages are in.`;
+  const image = side === "left" ? photoLeft : photoRight;
+  image.src = `${result.path}?t=${Date.now()}`;
+  image.closest("figure").classList.remove("empty");
+  const pages = await fetch("/api/pages").then((item) => item.json());
+  showPages(pages);
+  showSide(side);
+  const waiting = !pages.left || !pages.right;
+  state.status = waiting
+    ? `${side === "left" ? "Left" : "Right"} page uploaded. Upload the other page before Run OCR.`
+    : `${side === "left" ? "Left" : "Right"} page uploaded. Both pages are ready for OCR.`;
   statusEl.textContent = state.status;
 }
 
@@ -780,12 +953,58 @@ document.querySelector(".photo-dock").addEventListener("wheel", (event) => {
 }, { passive: false });
 document.querySelector("#uploadLeft").addEventListener("change", (event) => {
   const file = event.target.files?.[0];
-  if (file) uploadPage("left", file);
+  if (!file) return;
+  showSide("left");
+  photoLeft.src = URL.createObjectURL(file);
+  photoLeft.closest("figure").classList.remove("empty");
+  uploadPage("left", file);
 });
 document.querySelector("#uploadRight").addEventListener("change", (event) => {
   const file = event.target.files?.[0];
-  if (file) uploadPage("right", file);
+  if (!file) return;
+  showSide("right");
+  photoRight.src = URL.createObjectURL(file);
+  photoRight.closest("figure").classList.remove("empty");
+  uploadPage("right", file);
 });
+
+function enablePhotoPan(figure) {
+  let dragging = false;
+  let startX = 0;
+  let startY = 0;
+  let scrollLeft = 0;
+  let scrollTop = 0;
+  figure.addEventListener("dragstart", (event) => {
+    event.preventDefault();
+  });
+  figure.addEventListener("pointerdown", (event) => {
+    if (event.target.closest("label, button, input, figcaption")) return;
+    if (!figure.querySelector("img")?.getAttribute("src")) return;
+    event.preventDefault();
+    dragging = true;
+    figure.classList.add("dragging");
+    startX = event.clientX;
+    startY = event.clientY;
+    scrollLeft = figure.scrollLeft;
+    scrollTop = figure.scrollTop;
+    figure.setPointerCapture(event.pointerId);
+  });
+  figure.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    event.preventDefault();
+    figure.scrollLeft = scrollLeft - (event.clientX - startX);
+    figure.scrollTop = scrollTop - (event.clientY - startY);
+  });
+  const stopDrag = () => {
+    dragging = false;
+    figure.classList.remove("dragging");
+  };
+  figure.addEventListener("pointerup", stopDrag);
+  figure.addEventListener("pointercancel", stopDrag);
+}
+
+enablePhotoPan(photoLeft.closest("figure"));
+enablePhotoPan(photoRight.closest("figure"));
 document.body.addEventListener("focusin", (event) => {
   if (event.target.dataset?.airport) {
     const airport = state.airports[Number(event.target.dataset.airport)];

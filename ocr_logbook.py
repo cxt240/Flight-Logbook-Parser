@@ -105,6 +105,21 @@ def ocr_image(image) -> list[dict]:
     return [box for box in boxes if box["text"]]
 
 
+def ocr_drawn_region(side: str, x0: float, y0: float, x1: float, y1: float) -> dict:
+    path = page_image(side)
+    if path is None:
+        raise FileNotFoundError(f"Upload the {side} page photo first.")
+    image = read_image(path)
+    height, width = image.shape[:2]
+    left, right = sorted((x0, x1))
+    top, bottom = sorted((y0, y1))
+    if max(abs(left), abs(right), abs(top), abs(bottom)) <= 1.5:
+        left, right = left * width, right * width
+        top, bottom = top * height, bottom * height
+    text, score = ocr_cell(image, left, right, top, bottom)
+    return {"text": text, "score": score, "side": side}
+
+
 def read_image(path: Path):
     image = cv2.imread(str(path))
     if image is None:

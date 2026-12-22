@@ -126,11 +126,27 @@ input, textarea {
   max-width: none;
   max-height: none;
   height: auto;
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 .photo-dock figure {
   overflow: auto;
   max-height: calc(100vh - 72px);
+}
+
+.photo-dock figure.empty .photo-frame {
+  min-height: 120px;
+  background: #efeae1;
+}
+
+.photo-frame {
+  cursor: grab;
+  touch-action: none;
+}
+
+.photo-dock figure.dragging .photo-frame {
+  cursor: grabbing;
 }
 
 .photo-marks {
@@ -241,6 +257,48 @@ td.narrow input { width: 72px; min-width: 72px; }
 td.date input { width: 132px; min-width: 132px; }
 #flightTable td:nth-child(2) input { min-width: 96px; }
 td.remarks textarea { min-width: 220px; min-height: 42px; resize: vertical; }
+.row-tools { white-space: nowrap; }
+.row-tools button { margin: 0 4px 4px 0; padding: 4px 8px; }
+tr.dragging-row { opacity: 0.55; }
+.cell-tools {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 8px 0;
+}
+.cell-tools[hidden] { display: none; }
+.ocr-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(29, 36, 48, 0.45);
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.ocr-modal[hidden] { display: none; }
+.ocr-dialog {
+  background: var(--card);
+  border-radius: 10px;
+  padding: 16px;
+  width: min(920px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+}
+.ocr-draw {
+  position: relative;
+  margin: 10px 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+.ocr-draw img { width: 100%; height: auto; }
+.ocr-box {
+  position: absolute;
+  border: 2px solid #1f4e79;
+  background: rgba(31, 78, 121, 0.22);
+  pointer-events: none;
+}
 
 .preview {
   background: #1d2430;

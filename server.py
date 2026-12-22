@@ -7,7 +7,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from ocr_logbook import DRAFT_PATH, PAGES_DIR, get_progress, list_page_images, page_layout, run_ocr
+from ocr_logbook import DRAFT_PATH, PAGES_DIR, get_progress, ocr_drawn_region, page_image, page_layout, run_ocr
 
 ROOT = Path(__file__).resolve().parent
 TEMPLATE_PATH = ROOT / "templates" / "logbook_template_faa_1.csv"
@@ -28,11 +28,13 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/api/pages":
-            try:
-                pages = [f"pages/{image.name}" for image in list_page_images()]
-                self._json({"pages": pages})
-            except Exception as error:
-                self._json({"error": str(error)}, 400)
+            left = page_image("left")
+            right = page_image("right")
+            self._json({
+                "left": f"pages/{left.name}" if left else "",
+                "right": f"pages/{right.name}" if right else "",
+                "pages": [f"pages/{image.name}" for image in (left, right) if image],
+            })
             return
         if path == "/api/draft":
             if DRAFT_PATH.exists():
@@ -72,6 +74,24 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/ocr-region":
+            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                side = payload.get("side")
+                if side not in {"left", "right"}:
+                    raise ValueError("OCR side must be left or right.")
+                result = ocr_drawn_region(
+                    side,
+                    float(payload["x0"]),
+                    float(payload["y0"]),
+                    float(payload["x1"]),
+                    float(payload["y1"]),
+                )
+                self._json(result)
+            except Exception as error:
+                self._json({"error": str(error)}, 400)
+            return
         if path != "/api/upload":
             self._json({"error": "Unknown upload path."}, 404)
             return

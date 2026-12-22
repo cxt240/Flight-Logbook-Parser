@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Logbook review</title>
-  <link rel="stylesheet" href="review.css?v=zoom-align">
+  <link rel="stylesheet" href="review.css?v=row-reocr">
 </head>
 <body>
   <header class="top">
@@ -41,7 +41,7 @@
     </div>
     <figure>
       <div class="photo-frame">
-        <img id="photoLeft" alt="Left logbook page">
+        <img id="photoLeft" alt="Left logbook page" draggable="false">
         <svg id="photoMarksLeft" class="photo-marks" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"></svg>
       </div>
       <figcaption>
@@ -53,7 +53,7 @@
     </figure>
     <figure id="rightFigure" hidden>
       <div class="photo-frame">
-        <img id="photoRight" alt="Right logbook page">
+        <img id="photoRight" alt="Right logbook page" draggable="false">
         <svg id="photoMarksRight" class="photo-marks" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"></svg>
       </div>
       <figcaption>
@@ -136,11 +136,16 @@
       <h2>Flights</h2>
       <button type="button" id="addFlightBtn" class="secondary">Add flight</button>
     </div>
-    <p class="hint">Click a flight cell to highlight that cell on the page photo. Remarks use the browser spellchecker. Day landings come from the paper column. Export writes that count to Landing Full-Stop Day. Route holds intermediate airport codes, separated by spaces.</p>
+    <p class="hint">Drag a row to rearrange it, or use Insert below to add a row between flights. Click a flight cell to highlight it, then use Re-OCR cell to draw that cell on the photo and read it again. Remarks use the browser spellchecker. Route holds intermediate airport codes, separated by spaces.</p>
+    <div class="cell-tools" id="cellTools" hidden>
+      <span id="cellToolsLabel">No cell selected.</span>
+      <button type="button" id="reocrBtn">Re-OCR cell</button>
+    </div>
     <div class="table-wrap">
       <table id="flightTable">
         <thead>
           <tr>
+            <th></th>
             <th>Date</th>
             <th>Aircraft</th>
             <th>From</th>
@@ -173,6 +178,25 @@
   </div>
   </div>
 
-  <script src="review.js?v=template-export"></script>
+  <div class="ocr-modal" id="ocrModal" hidden>
+    <div class="ocr-dialog">
+      <div class="section-head">
+        <h2>Re-OCR cell</h2>
+        <button type="button" id="ocrModalClose" class="secondary">Close</button>
+      </div>
+      <p class="hint" id="ocrModalHint">Drag a box around the handwriting for the selected cell.</p>
+      <div class="ocr-draw" id="ocrDraw">
+        <img id="ocrDrawImage" alt="Page photo for cell OCR" draggable="false">
+        <div class="ocr-box" id="ocrBox" hidden></div>
+      </div>
+      <p id="ocrModalResult" class="hint">Draw a box, then read the cell.</p>
+      <div class="actions">
+        <button type="button" id="ocrReadBtn">Read drawn cell</button>
+        <button type="button" id="ocrApplyBtn" class="secondary" disabled>Use this text</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="review.js?v=row-reocr"></script>
 </body>
 </html>
