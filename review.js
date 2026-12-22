@@ -36,6 +36,96 @@ function csvEscape(value) {
   return text;
 }
 
+function escapeAttr(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;");
+}
+
+const ROUTE_STOPWORDS = new Set(["VIA", "AND", "THE", "TO", "FROM", "RTE", "ROUTE", "THEN"]);
+
+function airportCodes(text) {
+  const codes = [];
+  const tokens = String(text || "").toUpperCase().match(/[A-Z0-9]{2,5}/g) || [];
+  tokens.forEach((raw) => {
+    if (ROUTE_STOPWORDS.has(raw) || !/[A-Z]/.test(raw)) return;
+    let parts = [raw];
+    if (/^[A-Z]+$/.test(raw) && raw.length > 4 && raw.length % 4 === 0) {
+      parts = raw.match(/.{4}/g) || [raw];
+    } else if (/^[A-Z]+$/.test(raw) && raw.length > 4) {
+      parts = [raw.slice(0, 4)];
+    }
+    parts.forEach((token) => {
+      if (!ROUTE_STOPWORDS.has(token) && /[A-Z]/.test(token) && token.length >= 2 && token.length <= 5) {
+        codes.push(token);
+      }
+    });
+  });
+  return codes;
+}
+
+function splitRoute(fromText, toText, routeText) {
+  let start = airportCodes(fromText);
+  let end = airportCodes(toText);
+  let via = airportCodes(routeText);
+  if (start.length > 1 && !via.length && end.length <= 1) {
+    via = start.slice(1);
+    start = start.slice(0, 1);
+    if (end.length && via.length && via[via.length - 1] === end[0]) via = via.slice(0, -1);
+    else if (!end.length && via.length) {
+      end = [via[via.length - 1]];
+      via = via.slice(0, -1);
+    }
+  }
+  if (end.length > 1 && !via.length) {
+    if (!start.length) {
+      start = [end[0]];
+      via = end.slice(1, -1);
+      end = end.slice(-1);
+    } else {
+      via = end.slice(0, -1);
+      end = end.slice(-1);
+    }
+  }
+  const from = start[0] || "";
+  const to = end.length ? end[end.length - 1] : "";
+  const route = via.filter((code) => code !== from && code !== to).join(" ");
+  return { from, to, route };
+}
+
+function normalizeRoute(text) {
+  return airportCodes(text).join(" ");
+}
+
+function routeIsValid(text) {
+  const value = String(text || "").trim();
+  if (!value) return true;
+  const tokens = value.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  return tokens.length > 0 && tokens.every((token) => (
+    !ROUTE_STOPWORDS.has(token) && /[A-Z]/.test(token) && token.length >= 2 && token.length <= 5
+  ));
+}
+
+function showPhoto(side, url) {
+  const image = side === "left" ? photoLeft : photoRight;
+  const empty = document.querySelector(side === "left" ? "#photoLeftEmpty" : "#photoRightEmpty");
+  if (url) {
+    image.src = url;
+    image.hidden = false;
+    empty.hidden = true;
+  } else {
+    image.removeAttribute("src");
+    image.hidden = true;
+    empty.hidden = false;
+  }
+}
+
+function applyPages(pages) {
+  showPhoto("left", pages.left || pages.pages?.[0] || "");
+  showPhoto("right", pages.right || pages.pages?.[1] || "");
+}
+
 function parseCsv(text) {
   const rows = [];
   let row = [];
@@ -97,6 +187,7 @@ function applyDraft(draft) {
     aircraftId: flight.aircraftId || "",
     from: flight.from || "",
     to: flight.to || "",
+    route: flight.route || "",
     total: flight.total || "",
     dual: flight.dual || "",
     landings: flight.landings || "",
@@ -141,6 +232,7 @@ function buildCsv() {
     row[1] = flight.aircraftId;
     row[2] = flight.from;
     row[3] = flight.to;
+    row[4] = flight.route || "";
     row[11] = flight.total;
     row[12] = flight.pic;
     row[14] = flight.night;
@@ -175,7 +267,7 @@ function renderAircraft() {
   aircraftBody.innerHTML = state.aircraft.map((aircraft, index) => `
     <tr>
       ${["aircraftId", "typeCode", "make", "model", "gearType", "engineType", "categoryClass"].map((key) => `
-        <td><input data-aircraft="${index}" data-key="${key}" value="${aircraft[key] || ""}"></td>
+        <td><input data-aircraft="${index}" data-key="${key}" value="${escapeAttr(aircraft[key] || "")}"></td>
       `).join("")}
     </tr>
   `).join("");
@@ -184,18 +276,19 @@ function renderAircraft() {
 function renderFlights() {
   flightBody.innerHTML = state.flights.map((flight, index) => `
     <tr>
-      <td class="date ${flight.flags?.includes("date") ? "flag" : ""}"><input data-flight="${index}" data-key="date" value="${flight.date}"></td>
-      <td class="${flight.flags?.includes("aircraftId") ? "flag" : ""}"><input data-flight="${index}" data-key="aircraftId" value="${flight.aircraftId}"></td>
-      <td class="narrow"><input data-flight="${index}" data-key="from" value="${flight.from}"></td>
-      <td class="narrow"><input data-flight="${index}" data-key="to" value="${flight.to}"></td>
-      <td class="narrow ${flight.flags?.includes("total") ? "flag" : ""}"><input data-flight="${index}" data-key="total" value="${flight.total}"></td>
-      <td class="narrow ${flight.flags?.includes("dual") ? "flag" : ""}"><input data-flight="${index}" data-key="dual" value="${flight.dual}"></td>
-      <td class="narrow ${flight.flags?.includes("landings") ? "flag" : ""}"><input data-flight="${index}" data-key="landings" value="${flight.landings}"></td>
-      <td class="narrow"><input data-flight="${index}" data-key="pic" value="${flight.pic}"></td>
-      <td class="narrow"><input data-flight="${index}" data-key="night" value="${flight.night}"></td>
-      <td class="narrow"><input data-flight="${index}" data-key="solo" value="${flight.solo}"></td>
-      <td class="narrow"><input data-flight="${index}" data-key="xc" value="${flight.xc}"></td>
-      <td class="remarks ${flight.flags?.includes("remarks") ? "flag" : ""}"><textarea data-flight="${index}" data-key="remarks">${flight.remarks}</textarea></td>
+      <td class="date ${flight.flags?.includes("date") ? "flag" : ""}"><input data-flight="${index}" data-key="date" value="${escapeAttr(flight.date)}"></td>
+      <td class="${flight.flags?.includes("aircraftId") ? "flag" : ""}"><input data-flight="${index}" data-key="aircraftId" value="${escapeAttr(flight.aircraftId)}"></td>
+      <td class="narrow"><input data-flight="${index}" data-key="from" value="${escapeAttr(flight.from)}"></td>
+      <td class="route ${flight.flags?.includes("route") || !routeIsValid(flight.route) ? "flag invalid" : ""}"><input data-flight="${index}" data-key="route" value="${escapeAttr(flight.route || "")}" placeholder="KJFK KORD"></td>
+      <td class="narrow"><input data-flight="${index}" data-key="to" value="${escapeAttr(flight.to)}"></td>
+      <td class="narrow ${flight.flags?.includes("total") ? "flag" : ""}"><input data-flight="${index}" data-key="total" value="${escapeAttr(flight.total)}"></td>
+      <td class="narrow ${flight.flags?.includes("dual") ? "flag" : ""}"><input data-flight="${index}" data-key="dual" value="${escapeAttr(flight.dual)}"></td>
+      <td class="narrow ${flight.flags?.includes("landings") ? "flag" : ""}"><input data-flight="${index}" data-key="landings" value="${escapeAttr(flight.landings)}"></td>
+      <td class="narrow"><input data-flight="${index}" data-key="pic" value="${escapeAttr(flight.pic)}"></td>
+      <td class="narrow"><input data-flight="${index}" data-key="night" value="${escapeAttr(flight.night)}"></td>
+      <td class="narrow"><input data-flight="${index}" data-key="solo" value="${escapeAttr(flight.solo)}"></td>
+      <td class="narrow"><input data-flight="${index}" data-key="xc" value="${escapeAttr(flight.xc)}"></td>
+      <td class="remarks ${flight.flags?.includes("remarks") ? "flag" : ""}"><textarea data-flight="${index}" data-key="remarks">${escapeAttr(flight.remarks)}</textarea></td>
       <td><button type="button" class="secondary" data-remove="${index}">Remove</button></td>
     </tr>
   `).join("");
@@ -265,6 +358,11 @@ async function pollProgress() {
 }
 
 async function runOcr() {
+  if (!photoLeft.getAttribute("src") || !photoRight.getAttribute("src")) {
+    state.status = "Upload a left photo and a right photo before running OCR.";
+    statusEl.textContent = state.status;
+    return;
+  }
   state.ocrRunning = true;
   ocrBtn.disabled = true;
   state.status = "Running OCR on the page photos...";
@@ -282,6 +380,7 @@ async function runOcr() {
       return;
     }
     applyDraft(draft);
+    if (draft.pages?.length) applyPages({ pages: draft.pages, left: draft.pages[0], right: draft.pages[1] });
     progressEl.hidden = true;
     progressBar.style.width = "0";
     render();
@@ -305,12 +404,70 @@ document.body.addEventListener("input", (event) => {
   }
   if (target.dataset.flight) {
     const flight = state.flights[Number(target.dataset.flight)];
-    flight[target.dataset.key] = target.value;
-    flight.flags = (flight.flags || []).filter((flag) => flag !== target.dataset.key);
+    const key = target.dataset.key;
+    flight[key] = target.value;
+    if (key === "from" || key === "to" || key === "route") {
+      flight[key] = target.value;
+      flight.flags = (flight.flags || []).filter((flag) => flag !== "route" && flag !== key);
+      if (key === "route" && !routeIsValid(target.value) && airportCodes(target.value).length === 0 && target.value.trim()) {
+        flight.flags.push("route");
+      }
+    } else {
+      flight.flags = (flight.flags || []).filter((flag) => flag !== key);
+    }
     renderTotals();
     renderPreview();
   }
 });
+
+document.body.addEventListener("change", (event) => {
+  const target = event.target;
+  if (!target.dataset?.flight) return;
+  const key = target.dataset.key;
+  if (key !== "from" && key !== "to" && key !== "route") return;
+  const flight = state.flights[Number(target.dataset.flight)];
+  flight[key] = target.value;
+  const parsed = splitRoute(flight.from, flight.to, flight.route);
+  flight.from = parsed.from || airportCodes(flight.from)[0] || flight.from.trim().toUpperCase();
+  flight.to = parsed.to || airportCodes(flight.to).slice(-1)[0] || flight.to.trim().toUpperCase();
+  flight.route = parsed.route || normalizeRoute(flight.route);
+  flight.flags = (flight.flags || []).filter((flag) => flag !== "route" && flag !== "from" && flag !== "to");
+  if (flight.from && flight.from.length < 3) flight.flags.push("from");
+  if (flight.to && flight.to.length < 3) flight.flags.push("to");
+  if (!routeIsValid(flight.route)) flight.flags.push("route");
+  const index = target.dataset.flight;
+  const fromInput = flightBody.querySelector(`input[data-flight="${index}"][data-key="from"]`);
+  const toInput = flightBody.querySelector(`input[data-flight="${index}"][data-key="to"]`);
+  const routeInput = flightBody.querySelector(`input[data-flight="${index}"][data-key="route"]`);
+  if (fromInput) fromInput.value = flight.from;
+  if (toInput) toInput.value = flight.to;
+  if (routeInput) {
+    routeInput.value = flight.route;
+    routeInput.closest("td")?.classList.toggle("flag", flight.flags.includes("route"));
+    routeInput.closest("td")?.classList.toggle("invalid", flight.flags.includes("route"));
+  }
+  renderPreview();
+});
+
+async function uploadPhoto(side, file) {
+  if (!file) return;
+  state.status = `Uploading the ${side} page photo...`;
+  statusEl.textContent = state.status;
+  const response = await fetch(`/api/pages/${side}`, {
+    method: "POST",
+    headers: { "Content-Type": file.type || "application/octet-stream" },
+    body: file,
+  });
+  const payload = await response.json();
+  if (!response.ok || payload.error) {
+    state.status = payload.error || `Could not upload the ${side} photo.`;
+    statusEl.textContent = state.status;
+    return;
+  }
+  applyPages(payload);
+  state.status = `Uploaded the ${side} page photo.`;
+  statusEl.textContent = state.status;
+}
 
 document.body.addEventListener("click", (event) => {
   const remove = event.target.dataset.remove;
@@ -338,7 +495,7 @@ document.querySelector("#resetBtn").addEventListener("click", () => {
 
 document.querySelector("#addFlightBtn").addEventListener("click", () => {
   state.flights.push({
-    date: "", aircraftId: "", from: "", to: "", total: "", dual: "", landings: "",
+    date: "", aircraftId: "", from: "", to: "", route: "", total: "", dual: "", landings: "",
     pic: "", night: "", solo: "", xc: "", remarks: "", flags: [],
   });
   render();
@@ -346,6 +503,18 @@ document.querySelector("#addFlightBtn").addEventListener("click", () => {
 
 document.querySelector("#exportBtn").addEventListener("click", downloadCsv);
 document.querySelector("#exportPreviewBtn").addEventListener("click", downloadCsv);
+document.querySelector("#uploadLeft").addEventListener("change", (event) => {
+  uploadPhoto("left", event.target.files?.[0]).catch((error) => {
+    state.status = String(error);
+    statusEl.textContent = state.status;
+  });
+});
+document.querySelector("#uploadRight").addEventListener("change", (event) => {
+  uploadPhoto("right", event.target.files?.[0]).catch((error) => {
+    state.status = String(error);
+    statusEl.textContent = state.status;
+  });
+});
 
 Promise.all([
   fetch("templates/logbook_template_faa_1.csv").then((response) => response.text()),
@@ -353,8 +522,7 @@ Promise.all([
   fetch("/api/draft").then((response) => response.json()),
 ]).then(([template, pages, draft]) => {
   state.templateText = template;
-  if (pages.pages?.[0]) photoLeft.src = pages.pages[0];
-  if (pages.pages?.[1]) photoRight.src = pages.pages[1];
+  applyPages(pages);
   applyDraft(draft);
   render();
 }).catch(() => {

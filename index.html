@@ -10,7 +10,7 @@
   <header class="top">
     <div>
       <h1>Logbook review</h1>
-      <p class="lede">Run OCR reads the two page photos with RapidOCR and the English PP-OCRv5 model in <code>ocr_logbook.py</code>. Edit the result, then download the ForeFlight CSV.</p>
+      <p class="lede">Upload the left and right page photos, run OCR with RapidOCR and the English PP-OCRv5 model in <code>ocr_logbook.py</code>, edit the result, then download the ForeFlight CSV.</p>
     </div>
     <div class="actions">
       <button type="button" id="ocrBtn">Run OCR</button>
@@ -30,14 +30,32 @@
     </div>
   </section>
 
-  <section class="photos">
+  <section class="photos" id="photos">
     <figure>
-      <img id="photoLeft" alt="Left logbook page">
-      <figcaption>Left page</figcaption>
+      <div class="photo-frame">
+        <img id="photoLeft" alt="Left logbook page" hidden>
+        <p class="photo-empty" id="photoLeftEmpty">No left photo yet</p>
+      </div>
+      <figcaption>
+        <span>Left page</span>
+        <label class="upload-btn">
+          Upload left photo
+          <input id="uploadLeft" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+        </label>
+      </figcaption>
     </figure>
     <figure>
-      <img id="photoRight" alt="Right logbook page">
-      <figcaption>Right page</figcaption>
+      <div class="photo-frame">
+        <img id="photoRight" alt="Right logbook page" hidden>
+        <p class="photo-empty" id="photoRightEmpty">No right photo yet</p>
+      </div>
+      <figcaption>
+        <span>Right page</span>
+        <label class="upload-btn">
+          Upload right photo
+          <input id="uploadRight" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+        </label>
+      </figcaption>
     </figure>
   </section>
 
@@ -74,7 +92,7 @@
       <h2>Flights</h2>
       <button type="button" id="addFlightBtn" class="secondary">Add flight</button>
     </div>
-    <p class="hint">Day landings come from the paper column. Export writes that count to Landing Full-Stop Day. Check every OCR cell against the photos.</p>
+    <p class="hint">Day landings come from the paper column. Export writes that count to Landing Full-Stop Day. Route holds the airport codes between From and To, separated by spaces. Check every OCR cell against the photos, which stay in view while you edit.</p>
     <div class="table-wrap">
       <table id="flightTable">
         <thead>
@@ -82,6 +100,7 @@
             <th>Date</th>
             <th>Aircraft</th>
             <th>From</th>
+            <th>Route</th>
             <th>To</th>
             <th>Total</th>
             <th>Dual</th>

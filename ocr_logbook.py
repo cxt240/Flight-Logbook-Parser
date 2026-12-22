@@ -25,6 +25,10 @@ REC_MODELS = [
 
 DATE_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})$")
 MODEL_IDENT_RE = re.compile(r"^([A-Z]{1,3}\d{2,4}[A-Z]?)([A-Z0-9]{4,6})?$")
+PAGE_SIDES = {"left", "right"}
+PAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+ROUTE_STOPWORDS = {"VIA", "AND", "THE", "TO", "FROM", "RTE", "ROUTE", "THEN"}
+AIRPORT_TOKEN_RE = re.compile(r"[A-Z0-9]{2,5}")
 
 _ENGINE = None
 _PROGRESS_LOCK = threading.Lock()
@@ -64,15 +68,72 @@ def engine() -> RapidOCR:
     return _ENGINE
 
 
+def named_page(side: str) -> Path | None:
+    if side not in PAGE_SIDES:
+        return None
+    for ext in (".jpg", ".jpeg", ".png", ".webp"):
+        path = PAGES_DIR / f"{side}{ext}"
+        if path.exists():
+            return path
+    return None
+
+
+def page_image_url(path: Path) -> str:
+    return f"pages/{path.name}?v={int(path.stat().st_mtime)}"
+
+
+def uploaded_pages() -> dict:
+    pages = {"left": "", "right": "", "pages": []}
+    for side in ("left", "right"):
+        path = named_page(side)
+        if path:
+            pages[side] = page_image_url(path)
+            pages["pages"].append(pages[side])
+    return pages
+
+
+def detect_image_ext(data: bytes, content_type: str = "") -> str:
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    lowered = (content_type or "").split(";")[0].strip().lower()
+    mapping = {
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+    }
+    if lowered in mapping:
+        return mapping[lowered]
+    raise ValueError("Upload a JPEG, PNG, or WebP photo.")
+
+
+def save_page_image(side: str, data: bytes, content_type: str = "") -> Path:
+    if side not in PAGE_SIDES:
+        raise ValueError("Photo side must be left or right.")
+    if not data:
+        raise ValueError("The uploaded photo was empty.")
+    if len(data) > 25 * 1024 * 1024:
+        raise ValueError("Each photo must be 25 MB or smaller.")
+    ext = detect_image_ext(data, content_type)
+    PAGES_DIR.mkdir(exist_ok=True)
+    for old in PAGES_DIR.glob(f"{side}.*"):
+        if old.suffix.lower() in PAGE_EXTS:
+            old.unlink()
+    path = PAGES_DIR / f"{side}{ext}"
+    path.write_bytes(data)
+    return path
+
+
 def list_page_images() -> list[Path]:
-    images = [
-        path
-        for path in sorted(PAGES_DIR.iterdir())
-        if path.suffix.lower() in {".jpg", ".jpeg", ".png"}
-    ]
-    if len(images) < 2:
-        raise FileNotFoundError("Need a left-page photo and a right-page photo in pages/.")
-    return images[:2]
+    left = named_page("left")
+    right = named_page("right")
+    if left and right:
+        return [left, right]
+    raise FileNotFoundError("Upload a left-page photo and a right-page photo.")
 
 
 def ocr_image(image) -> list[dict]:
@@ -393,7 +454,67 @@ def best_landing(*texts: str) -> str:
 
 
 def airport_code(text: str) -> str:
-    return re.sub(r"[^A-Z]", "", text.upper())[:4]
+    codes = airport_codes(text)
+    return codes[0] if codes else re.sub(r"[^A-Z]", "", (text or "").upper())[:4]
+
+
+def expand_airport_token(token: str) -> list[str]:
+    if token.isalpha() and len(token) > 4 and len(token) % 4 == 0:
+        return [token[index:index + 4] for index in range(0, len(token), 4)]
+    if token.isalpha() and len(token) > 4:
+        return [token[:4]]
+    return [token]
+
+
+def airport_codes(text: str) -> list[str]:
+    codes = []
+    for raw in AIRPORT_TOKEN_RE.findall((text or "").upper()):
+        if raw in ROUTE_STOPWORDS or not re.search(r"[A-Z]", raw):
+            continue
+        for token in expand_airport_token(raw):
+            if token in ROUTE_STOPWORDS or not re.search(r"[A-Z]", token):
+                continue
+            if 2 <= len(token) <= 5:
+                codes.append(token)
+    return codes
+
+
+def split_route(from_text: str, to_text: str, route_text: str = "") -> tuple[str, str, str]:
+    start = airport_codes(from_text)
+    end = airport_codes(to_text)
+    via = airport_codes(route_text)
+    if len(start) > 1 and not via and len(end) <= 1:
+        via = start[1:]
+        start = start[:1]
+        if end and via and via[-1] == end[0]:
+            via = via[:-1]
+        elif not end and via:
+            end = [via[-1]]
+            via = via[:-1]
+    if len(end) > 1 and not via:
+        if not start:
+            start = [end[0]]
+            via = end[1:-1]
+            end = end[-1:]
+        else:
+            via = end[:-1]
+            end = end[-1:]
+    from_code = start[0] if start else ""
+    to_code = end[-1] if end else ""
+    middle = [code for code in via if code != from_code and code != to_code]
+    route = " ".join(middle)
+    return from_code, to_code, route
+
+
+def route_is_valid(text: str) -> bool:
+    value = (text or "").strip()
+    if not value:
+        return True
+    tokens = [part for part in re.split(r"[^A-Z0-9]+", value.upper()) if part]
+    return bool(tokens) and all(
+        token not in ROUTE_STOPWORDS and re.search(r"[A-Z]", token) and 2 <= len(token) <= 5
+        for token in tokens
+    )
 
 
 def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, list[str]]:
@@ -446,8 +567,7 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
 
         date, raw_date = best_date(date_hits)
         model, ident = split_model_ident(row_text(sorted(ident_hits, key=lambda box: box["x"])))
-        from_code = airport_code(row_text(from_hits))
-        to_code = airport_code(row_text(to_hits))
+        from_code, to_code, route = split_route(row_text(from_hits), row_text(to_hits))
         duration = hours_for_row(boxes, flights, index, duration_x - 30, duration_x + 90)
         sel = hours_for_row(boxes, flights, index, sel_x - 20, sel_x + 110)
         total = choose_hours(duration, sel)
@@ -462,6 +582,8 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
             flags.append("from")
         if len(to_code) < 3:
             flags.append("to")
+        if route and not route_is_valid(route):
+            flags.append("route")
         if not re.fullmatch(r"\d{1,2}\.\d", total or ""):
             flags.append("total")
         if date and raw_date and len(re.sub(r"\D", "", raw_date)) < 3:
@@ -476,6 +598,7 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
                     raw_date or date,
                     row_text(sorted(ident_hits, key=lambda box: box["x"])),
                     from_code,
+                    route,
                     to_code,
                     total,
                     landings,
@@ -490,6 +613,7 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
                 "aircraftId": ident,
                 "from": from_code,
                 "to": to_code,
+                "route": route,
                 "total": total,
                 "leftLandings": landings,
                 "flags": flags,
@@ -661,6 +785,7 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
         ident_text, _ = ocr_cell(image, ident_x - 70, ident_x + 120, text_band[0], text_band[1])
         from_text, _ = ocr_cell(image, from_x - 80, from_x + 80, text_band[0], text_band[1])
         to_text, _ = ocr_cell(image, to_x - 80, to_x + 80, text_band[0], text_band[1])
+        via_text, _ = ocr_cell(image, from_x + 40, to_x - 20, text_band[0], text_band[1])
         duration = cell_hours(image, hour_band, duration_x - 30, duration_x + 90)
         sel = cell_hours(image, hour_band, sel_x - 20, sel_x + 105)
         landing_text, _ = ocr_cell(image, landing_x - 55, landing_x + 55, y0 + 1, y1 - 1)
@@ -671,8 +796,7 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
         model, ident = split_model_ident(f"{model_text} {ident_text}")
         if not ident:
             ident = re.sub(r"\D", "", ident_text)[-5:]
-        from_code = airport_code(from_text)
-        to_code = airport_code(to_text)
+        from_code, to_code, route = split_route(from_text, to_text, via_text)
         total = choose_hours(duration, sel)
         landings = digit_reading(landing_text)
         flags = []
@@ -684,11 +808,13 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
             flags.append("from")
         if len(to_code) < 3:
             flags.append("to")
+        if route and not route_is_valid(route):
+            flags.append("route")
         if not re.fullmatch(r"\d{1,2}\.\d", total or ""):
             flags.append("total")
         if not landings:
             flags.append("landings")
-        raw.append(" | ".join(part for part in [date_text, model_text, ident_text, from_text, to_text, duration, sel, landing_text] if part))
+        raw.append(" | ".join(part for part in [date_text, model_text, ident_text, from_text, via_text, to_text, duration, sel, landing_text] if part))
         flights.append(
             {
                 "y": (y0 + y1) / 2,
@@ -697,6 +823,7 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
                 "aircraftId": ident,
                 "from": from_code,
                 "to": to_code,
+                "route": route,
                 "total": total,
                 "leftLandings": landings,
                 "flags": flags,
@@ -987,6 +1114,7 @@ def _run_ocr() -> dict:
                 "aircraftId": ident,
                 "from": flight.get("from") or "",
                 "to": flight.get("to") or "",
+                "route": flight.get("route") or "",
                 "total": total,
                 "dual": dual,
                 "landings": landings,
@@ -1009,7 +1137,7 @@ def _run_ocr() -> dict:
         "engine": "rapidocr-en-ppocrv5" if model else "rapidocr",
         "module": "ocr_logbook.py",
         "year": year,
-        "pages": [left_path.name, right_path.name],
+        "pages": [page_image_url(left_path), page_image_url(right_path)],
         "pageTotals": {
             "hours": left_totals.get("hours") or "",
             "dual": right_totals.get("dual") or "",
