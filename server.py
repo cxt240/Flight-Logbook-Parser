@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 from ocr_logbook import DRAFT_PATH, PAGES_DIR, get_progress, list_page_images, page_layout, run_ocr
 
 ROOT = Path(__file__).resolve().parent
+TEMPLATE_PATH = ROOT / "templates" / "logbook_template_faa_1.csv"
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -46,6 +47,20 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path == "/api/ocr-progress":
             self._json(get_progress())
+            return
+        if path == "/api/template":
+            if not TEMPLATE_PATH.exists():
+                self._json({"error": "ForeFlight template is missing from templates/logbook_template_faa_1.csv."}, 404)
+                return
+            body = TEMPLATE_PATH.read_bytes()
+            if not body.startswith(b"ForeFlight Logbook Import"):
+                self._json({"error": "The ForeFlight template header is missing or changed."}, 500)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if path == "/api/ocr":
             try:

@@ -5,10 +5,10 @@ Run local OCR on paper logbook photos, edit the draft, and export a ForeFlight i
 ## Folders
 
 - Upload the left-page photo and the right-page photo on the review page. The app stores them locally in `pages/`.
-- `templates/` holds the ForeFlight CSV template. Keep the header rows unchanged.
+- `templates/logbook_template_faa_1.csv` is the ForeFlight import template. Keep the header rows unchanged.
 - `output/` stores the latest OCR draft after you click **Run OCR**.
 
-Photos, the template, and OCR output stay local. Git ignores them.
+Photos and OCR output stay local. Git ignores them. The ForeFlight template stays in `templates/` so export keeps the required header rows.
 
 ## Start the app
 

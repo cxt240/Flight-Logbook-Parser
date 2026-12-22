@@ -126,7 +126,16 @@ function applyDraft(draft) {
     : "OCR has not run yet. Click Run OCR.";
 }
 
+function templateReady() {
+  return state.templateText.startsWith("ForeFlight Logbook Import")
+    && state.templateText.includes("Aircraft Table")
+    && state.templateText.includes("Flights Table");
+}
+
 function buildCsv() {
+  if (!templateReady()) {
+    throw new Error("The ForeFlight template did not load, so the CSV was not written.");
+  }
   const rows = parseCsv(state.templateText);
   const width = Math.max(...rows.map((row) => row.length), 69);
   rows.forEach((row) => {
@@ -462,6 +471,10 @@ function renderPreview() {
     previewEl.textContent = "Template CSV is still loading.";
     return;
   }
+  if (!templateReady()) {
+    previewEl.textContent = "The ForeFlight template did not load. Export is blocked until templates/logbook_template_faa_1.csv is available.";
+    return;
+  }
   const csv = buildCsv();
   const lines = csv.trim().split("\n");
   const aircraftLines = lines.slice(5, 5 + Math.max(state.aircraft.length, 1));
@@ -497,6 +510,11 @@ function render() {
 }
 
 function downloadCsv() {
+  if (!templateReady()) {
+    state.status = "The ForeFlight template did not load. Export is blocked.";
+    statusEl.textContent = state.status;
+    return;
+  }
   const blob = new Blob([buildCsv()], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -682,11 +700,18 @@ document.querySelector("#exportBtn").addEventListener("click", downloadCsv);
 document.querySelector("#exportPreviewBtn").addEventListener("click", downloadCsv);
 
 Promise.all([
-  fetch("templates/logbook_template_faa_1.csv").then((response) => response.text()),
+  fetch("/api/template").then((response) => {
+    if (!response.ok) throw new Error("template");
+    return response.text();
+  }),
   fetch("/api/pages").then((response) => response.json()),
   fetch("/api/draft").then((response) => response.json()),
 ]).then(([template, pages, draft]) => {
   state.templateText = template;
+  if (!templateReady()) {
+    state.templateText = "";
+    previewEl.textContent = "The ForeFlight template did not load. Export is blocked until templates/logbook_template_faa_1.csv is available.";
+  }
   showPages(pages.pages || []);
   applyDraft(draft);
   render();
