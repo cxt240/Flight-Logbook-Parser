@@ -33,7 +33,7 @@ docker compose down
 3. Check the year. Dates on the page are month and day. Export writes `YYYY-MM-DD` with this year.
 4. Keep the photos in the side panel while you edit. Use Left page or Right page to switch sides.
 5. Edit any cell. Yellow cells are the ones OCR was unsure about. Put intermediate airports in **Route**, separated by spaces. Drag the hamburger on a flight row to reorder it, or click the hamburger to insert or delete that row.
-6. Click a flight cell to select it. Drawing or adjusting a box on the photo works only while that cell stays selected. Drag a corner to adjust the box, or drag a new box, and the selected cell is read again. Date cells are kept in `MM-DD` form. Total and dual are kept as hours with one decimal, such as `0.6`. If a re-read cannot be parsed, the cell stays as it was and the page asks for that format.
+6. Click a flight cell to select it. Drawing or adjusting a box on the photo works only while that cell stays selected. A redrawn box stays with that cell after you leave and come back. Click a column header to read a whole column, or use **Read this row** in the row menu. Adjust the box to read only part of that column or row. Date cells are kept in `MM-DD` form. Total and dual are kept as hours with one decimal, such as `0.6`. If a re-read cannot be parsed, the cell stays as it was and the page asks for that format.
 7. In **Airports identified** or **Aircraft identified**, select a value to highlight the matching cells in the table and on the page photo. Correct the confirmed value to apply it to every highlighted cell.
 8. Click a flight cell to highlight that same cell on the left or right page photo.
 9. Watch the totals. Hours, dual received, and day landings should match the page totals OCR read.

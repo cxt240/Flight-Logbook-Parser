@@ -277,7 +277,35 @@ def _read_hour_half(crop) -> tuple[str, float]:
     return "", score
 
 
-def ocr_drawn_region(side: str, points: list[list[float]], field: str = "") -> dict:
+def _ocr_region_lines(crop, crop_x0: int, crop_y0: int, width: int, height: int) -> list[dict]:
+    if crop.size == 0:
+        return []
+    scale = 3.5
+    big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(big, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    result, _ = engine()(padded, use_det=True, use_cls=False, use_rec=True)
+    lines = []
+    for item in result or []:
+        xs = [(point[0] - 24) / scale + crop_x0 for point in item[0]]
+        ys = [(point[1] - 24) / scale + crop_y0 for point in item[0]]
+        text = str(item[1]).strip()
+        if not text:
+            continue
+        lines.append({
+            "text": text,
+            "score": float(item[2]),
+            "x": (min(xs) + max(xs)) / 2 / width,
+            "y": (min(ys) + max(ys)) / 2 / height,
+            "x0": min(xs) / width,
+            "y0": min(ys) / height,
+            "x1": max(xs) / width,
+            "y1": max(ys) / height,
+        })
+    lines.sort(key=lambda line: (line["y"], line["x"]))
+    return lines
+
+
+def ocr_drawn_region(side: str, points: list[list[float]], field: str = "", lines: bool = False) -> dict:
     path = page_image(side)
     if path is None:
         raise FileNotFoundError(f"Upload the {side} page photo first.")
@@ -299,7 +327,12 @@ def ocr_drawn_region(side: str, points: list[list[float]], field: str = "") -> d
     xs = [point[0] * width for point in ordered]
     ys = [point[1] * height for point in ordered]
     pad = 2 if hour_field else 8
-    crop = image[max(0, int(min(ys)) - pad):min(height, int(max(ys)) + pad), max(0, int(min(xs)) - pad):min(width, int(max(xs)) + pad)]
+    crop_y0 = max(0, int(min(ys)) - pad)
+    crop_x0 = max(0, int(min(xs)) - pad)
+    crop = image[crop_y0:min(height, int(max(ys)) + pad), crop_x0:min(width, int(max(xs)) + pad)]
+    if lines:
+        found = _ocr_region_lines(crop, crop_x0, crop_y0, width, height)
+        return {"text": " ".join(line["text"] for line in found), "lines": found, "side": side, "field": field}
     if hour_field and crop.size:
         trim = max(1, crop.shape[0] // 10)
         crop = crop[trim:crop.shape[0] - trim, :]

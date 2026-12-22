@@ -170,7 +170,7 @@ input, textarea {
 .photo-marks .ocr-handle {
   fill: #fffdf8;
   stroke: #1f4e79;
-  stroke-width: 0.003;
+  stroke-width: 0.002;
   pointer-events: auto;
   cursor: nwse-resize;
 }
@@ -258,6 +258,8 @@ figcaption { padding: 8px 10px; }
 table { border-collapse: collapse; width: 100%; min-width: 1280px; }
 th, td { border-bottom: 1px solid var(--line); padding: 6px; text-align: left; vertical-align: top; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; }
+#flightTable th[data-column] { cursor: pointer; }
+#flightTable th.column-hit { background: #d7e8f8; color: var(--accent); }
 td.flag { background: var(--flag); }
 td.airport-hit, td.cell-hit { background: #d7e8f8; outline: 2px solid #1f4e79; outline-offset: -2px; }
 #airportTable, #aircraftIdentTable, #aircraftTable { min-width: 0; }

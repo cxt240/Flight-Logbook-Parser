@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Logbook review</title>
-  <link rel="stylesheet" href="review.css?v=drop-preview">
+  <link rel="stylesheet" href="review.css?v=region-ocr">
 </head>
 <body>
   <header class="top">
@@ -136,26 +136,26 @@
       <h2>Flights</h2>
       <button type="button" id="addFlightBtn" class="secondary">Add flight</button>
     </div>
-    <p class="hint">Drag the hamburger to reorder a flight. A blue line shows where the row will land. Click the hamburger to insert or delete a row. Dates use MM-DD, such as 04-02. Total and dual use hours with one decimal, such as 0.6. Click a cell to select it before drawing or adjusting a box on the photo. Drag a corner to adjust the box, or drag a new box, and the selected cell is read again. Remarks use the browser spellchecker. Route holds intermediate airport codes, separated by spaces.</p>
+    <p class="hint">Drag the hamburger to reorder a flight. A blue line shows where the row will land. Click the hamburger to insert, delete, or read that row. Click a column header to read that column, or part of it after you adjust the box. Dates use MM-DD, such as 04-02. Total and dual use hours with one decimal, such as 0.6. Click a cell to select it before drawing or adjusting a box on the photo. A redrawn box stays in place when you leave the cell and come back. Remarks use the browser spellchecker. Route holds intermediate airport codes, separated by spaces.</p>
     <p class="hint" id="cellReadStatus"></p>
     <div class="table-wrap">
       <table id="flightTable">
         <thead>
           <tr>
             <th></th>
-            <th>Date</th>
-            <th>Aircraft</th>
-            <th>From</th>
-            <th>Route</th>
-            <th>To</th>
-            <th>Total</th>
-            <th>Dual</th>
-            <th>Day ldg</th>
-            <th>PIC</th>
-            <th>Night</th>
-            <th>Solo</th>
-            <th>XC</th>
-            <th>Remarks</th>
+            <th data-column="date">Date</th>
+            <th data-column="aircraftId">Aircraft</th>
+            <th data-column="from">From</th>
+            <th data-column="route">Route</th>
+            <th data-column="to">To</th>
+            <th data-column="total">Total</th>
+            <th data-column="dual">Dual</th>
+            <th data-column="landings">Day ldg</th>
+            <th data-column="pic">PIC</th>
+            <th data-column="night">Night</th>
+            <th data-column="solo">Solo</th>
+            <th data-column="xc">XC</th>
+            <th data-column="remarks">Remarks</th>
           </tr>
         </thead>
         <tbody></tbody>
@@ -174,6 +174,6 @@
   </div>
   </div>
 
-  <script src="review.js?v=hour-format"></script>
+  <script src="review.js?v=region-ocr"></script>
 </body>
 </html>

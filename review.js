@@ -6,6 +6,10 @@ const state = {
   aircraftIds: [],
   selectedAircraft: "",
   selectedCell: null,
+  selectedColumn: "",
+  selectedRow: null,
+  columnBoxes: {},
+  rowBoxes: {},
   ocrPoints: null,
   layout: { left: { rows: [] }, right: { rows: [] } },
   flights: [],
@@ -136,6 +140,7 @@ function applyDraft(draft) {
     xc: flight.xc || "",
     remarks: flight.remarks || "",
     flags: flight.flags || [],
+    boxes: {},
   }));
   state.pageTotals = draft.pageTotals || { hours: "", dual: "", landings: "" };
   rebuildAirports();
@@ -324,6 +329,14 @@ function highlightAirportCells() {
     const input = document.querySelector(`#flightTable [data-flight="${state.selectedCell.flight}"][data-key="${state.selectedCell.field}"]`);
     if (input) input.closest("td").classList.add("cell-hit");
   }
+  document.querySelectorAll("#flightTable th[data-column]").forEach((header) => {
+    header.classList.toggle("column-hit", header.dataset.column === state.selectedColumn);
+  });
+  if (state.selectedRow != null) {
+    document.querySelectorAll(`#flightTable [data-flight="${state.selectedRow}"]`).forEach((input) => {
+      input.closest("td").classList.add("cell-hit");
+    });
+  }
   renderPhotoMarks();
   updateCellTools();
   syncCellBoxMode();
@@ -359,27 +372,59 @@ function renderPhotoMarks() {
 }
 
 function editableBoxMarkup(side) {
-  if (!state.selectedCell || !state.ocrPoints || cellSide(state.selectedCell.field) !== side) return "";
+  if (!state.ocrPoints || activeOcrSide() !== side) return "";
   const points = state.ocrPoints.map((point) => point.join(",")).join(" ");
   const handles = state.ocrPoints.map((point, index) => (
-    `<circle class="ocr-handle" data-vertex="${index}" cx="${point[0]}" cy="${point[1]}" r="0.012"></circle>`
+    `<circle class="ocr-handle" data-vertex="${index}" cx="${point[0]}" cy="${point[1]}" r="0.006"></circle>`
   )).join("");
   return `<polygon class="ocr-edit-box" points="${points}"></polygon>${handles}`;
 }
 
+function activeOcrSide() {
+  if (state.selectedCell) return cellSide(state.selectedCell.field);
+  if (state.selectedColumn) return cellSide(state.selectedColumn);
+  if (state.selectedRow != null) {
+    return document.querySelector("#rightFigure")?.hidden ? "left" : "right";
+  }
+  return "";
+}
+
 function canEditCellBox(side) {
-  return Boolean(state.selectedCell) && cellSide(state.selectedCell.field) === side;
+  return Boolean(activeOcrSide()) && activeOcrSide() === side;
+}
+
+function rememberCurrentBox() {
+  if (!state.ocrPoints) return;
+  const points = state.ocrPoints.map((point) => [...point]);
+  if (state.selectedCell) {
+    const flight = state.flights[state.selectedCell.flight];
+    if (!flight) return;
+    flight.boxes = flight.boxes || {};
+    flight.boxes[state.selectedCell.field] = points;
+  } else if (state.selectedColumn) {
+    state.columnBoxes[state.selectedColumn] = points;
+  } else if (state.selectedRow != null) {
+    state.rowBoxes[`${state.selectedRow}:${activeOcrSide()}`] = points;
+  }
+}
+
+function savedCellBox(flightIndex, field) {
+  const points = state.flights[flightIndex]?.boxes?.[field];
+  return points ? points.map((point) => [...point]) : null;
 }
 
 function syncCellBoxMode() {
   const dock = document.querySelector(".photo-dock");
-  if (dock) dock.classList.toggle("cell-box-edit", Boolean(state.selectedCell));
+  if (dock) dock.classList.toggle("cell-box-edit", Boolean(activeOcrSide()));
 }
 
 function clearHighlights() {
+  rememberCurrentBox();
   state.selectedAirport = "";
   state.selectedAircraft = "";
   state.selectedCell = null;
+  state.selectedColumn = "";
+  state.selectedRow = null;
   state.ocrPoints = null;
   boxDrag = null;
   syncCellBoxMode();
@@ -412,11 +457,57 @@ function selectAircraft(ocr, scrollTarget) {
 function selectFlightCell(flight, field) {
   clearHighlights();
   state.selectedCell = { flight, field };
-  state.ocrPoints = layoutBoxForSelection();
+  const saved = savedCellBox(flight, field);
+  state.ocrPoints = saved || layoutBoxForSelection();
   const rightFields = ["dual", "remarks", "pic", "night", "solo", "xc"];
   showSide(rightFields.includes(field) || field === "landings" ? "right" : "left");
   highlightAirportCells();
-  if (state.ocrPoints) readSelectedCell();
+  if (state.ocrPoints && !saved) readSelectedCell();
+}
+
+function layoutFieldName(field) {
+  return field === "route" ? "from" : field;
+}
+
+function columnBoxForField(field) {
+  const side = cellSide(field);
+  const rows = state.layout?.[side]?.rows || [];
+  const key = layoutFieldName(field);
+  const polys = rows.map((row) => row[key]).filter(Boolean);
+  if (!polys.length) return null;
+  const xs = polys.flat().map((point) => point[0]);
+  const ys = polys.flat().map((point) => point[1]);
+  return rectPoints([Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]);
+}
+
+function rowBoxForFlight(flightIndex, side) {
+  const flight = state.flights[flightIndex];
+  if (!flight || flight.pageRow == null) return null;
+  const row = state.layout?.[side]?.rows?.[flight.pageRow];
+  if (!row) return null;
+  const polys = Object.values(row).filter(Boolean);
+  const xs = polys.flat().map((point) => point[0]);
+  const ys = polys.flat().map((point) => point[1]);
+  return rectPoints([Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]);
+}
+
+function selectColumn(field) {
+  clearHighlights();
+  state.selectedColumn = field;
+  state.ocrPoints = state.columnBoxes[field]?.map((point) => [...point]) || columnBoxForField(field);
+  showSide(cellSide(field));
+  highlightAirportCells();
+  if (state.ocrPoints) readSelectedRegion();
+}
+
+function selectRow(flightIndex) {
+  clearHighlights();
+  state.selectedRow = flightIndex;
+  const side = document.querySelector("#rightFigure")?.hidden ? "left" : "right";
+  state.ocrPoints = state.rowBoxes[`${flightIndex}:${side}`]?.map((point) => [...point]) || rowBoxForFlight(flightIndex, side);
+  showSide(side);
+  highlightAirportCells();
+  if (state.ocrPoints) readSelectedRegion();
 }
 
 function applyAircraftId(index, confirmed) {
@@ -485,7 +576,7 @@ function renderAircraft() {
 function blankFlight() {
   return {
     pageRow: null, date: "", aircraftId: "", from: "", route: "", to: "", total: "", dual: "", landings: "",
-    pic: "", night: "", solo: "", xc: "", remarks: "", flags: [],
+    pic: "", night: "", solo: "", xc: "", remarks: "", flags: [], boxes: {},
   };
 }
 
@@ -510,13 +601,13 @@ function setCellReadStatus(text) {
 }
 
 function updateCellTools() {
-  if (!state.selectedCell) {
+  if (!state.selectedCell && !state.selectedColumn && state.selectedRow == null) {
     state.ocrPoints = null;
-    setCellReadStatus("Select a flight cell before drawing or adjusting a box on the photo.");
+    setCellReadStatus("Select a flight cell, a column header, or Read this row before drawing a box on the photo.");
     syncCellBoxMode();
     return;
   }
-  if (!state.ocrPoints) state.ocrPoints = layoutBoxForSelection();
+  if (!state.ocrPoints && state.selectedCell) state.ocrPoints = savedCellBox(state.selectedCell.flight, state.selectedCell.field) || layoutBoxForSelection();
   syncCellBoxMode();
 }
 
@@ -526,6 +617,7 @@ function renderFlights() {
       <td class="row-tools">
         <button type="button" class="row-menu-btn" draggable="true" data-row-menu="${index}" data-drag-row="${index}" aria-label="Row options" aria-haspopup="true" title="Click for options, drag to reorder">☰</button>
         <div class="row-menu" hidden>
+          <button type="button" data-read-row="${index}">Read this row</button>
           <button type="button" data-insert="${index}">Insert below</button>
           <button type="button" data-remove="${index}">Delete</button>
         </div>
@@ -800,6 +892,12 @@ document.body.addEventListener("click", (event) => {
   if (event.target.dataset.flight) {
     selectFlightCell(Number(event.target.dataset.flight), event.target.dataset.key);
   }
+  const columnHeader = event.target.closest("#flightTable th[data-column]");
+  if (columnHeader) selectColumn(columnHeader.dataset.column);
+  if (event.target.dataset.readRow !== undefined) {
+    closeRowMenus();
+    selectRow(Number(event.target.dataset.readRow));
+  }
   if (event.target.dataset.insert !== undefined) {
     state.flights.splice(Number(event.target.dataset.insert) + 1, 0, blankFlight());
     closeRowMenus();
@@ -812,8 +910,9 @@ document.body.addEventListener("click", (event) => {
     render();
   }
   if (
-    state.selectedCell
+    (state.selectedCell || state.selectedColumn || state.selectedRow != null)
     && !event.target.closest("#flightTable [data-flight]")
+    && !event.target.closest("#flightTable th[data-column]")
     && !event.target.closest(".photo-dock")
     && !event.target.closest(".row-tools")
   ) {
@@ -936,6 +1035,140 @@ function rectPoints(a, b) {
   return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
 }
 
+function fieldBox(flightIndex, field) {
+  const flight = state.flights[flightIndex];
+  if (!flight || flight.pageRow == null) return null;
+  const side = cellSide(field);
+  const row = state.layout?.[side]?.rows?.[flight.pageRow];
+  const poly = row?.[layoutFieldName(field)];
+  if (!poly) return null;
+  const xs = poly.map((point) => point[0]);
+  const ys = poly.map((point) => point[1]);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+}
+
+function boxBounds(points) {
+  const xs = points.map((point) => point[0]);
+  const ys = points.map((point) => point[1]);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+}
+
+function overlaps(a0, a1, b0, b1) {
+  return Math.min(a1, b1) - Math.max(a0, b0) > 0;
+}
+
+function cleanedFieldText(field, text) {
+  if (field === "date") return normalizeDateInput(text) || text;
+  if (field === "total" || field === "dual") return normalizeHoursInput(text.replace("|", " ")) || text;
+  if (field === "from" || field === "to" || field === "route") return text.replace(/[^A-Za-z0-9 ]/g, "").toUpperCase();
+  if (field === "aircraftId") {
+    const digits = text.replace(/\D/g, "");
+    return digits ? `N${digits.slice(-5)}` : text;
+  }
+  if (field === "landings") return text.replace(/\D/g, "") || text;
+  return text;
+}
+
+function applyFieldValue(flightIndex, field, text) {
+  if (!text) return;
+  const flight = state.flights[flightIndex];
+  flight[field] = cleanedFieldText(field, text);
+  flight.flags = (flight.flags || []).filter((flag) => flag !== field);
+}
+
+function applyColumnLines(field, lines) {
+  const bounds = boxBounds(state.ocrPoints);
+  let filled = 0;
+  state.flights.forEach((flight, index) => {
+    const band = fieldBox(index, field);
+    if (!band || !overlaps(band.y0, band.y1, bounds.y0, bounds.y1)) return;
+    const hits = lines.filter((line) => line.y >= band.y0 - 0.01 && line.y <= band.y1 + 0.01);
+    if (!hits.length) return;
+    applyFieldValue(index, field, hits.map((line) => line.text).join(" "));
+    filled += 1;
+  });
+  return filled;
+}
+
+function applyRowLines(flightIndex, side, lines) {
+  const fields = side === "right"
+    ? ["landings", "dual", "xc", "night", "solo", "pic", "remarks"]
+    : ["date", "aircraftId", "from", "to", "total", "landings"];
+  const bounds = boxBounds(state.ocrPoints);
+  let filled = 0;
+  fields.forEach((field) => {
+    const band = fieldBox(flightIndex, field);
+    if (!band || !overlaps(band.x0, band.x1, bounds.x0, bounds.x1) || !overlaps(band.y0, band.y1, bounds.y0, bounds.y1)) return;
+    const hits = lines.filter((line) => line.x >= band.x0 - 0.01 && line.x <= band.x1 + 0.01 && line.y >= band.y0 - 0.015 && line.y <= band.y1 + 0.015);
+    if (!hits.length) return;
+    applyFieldValue(flightIndex, field, hits.map((line) => line.text).join(" "));
+    filled += 1;
+  });
+  return filled;
+}
+
+function clipBoxToBounds(cell, bounds) {
+  const x0 = Math.max(cell.x0, bounds.x0);
+  const y0 = Math.max(cell.y0, bounds.y0);
+  const x1 = Math.min(cell.x1, bounds.x1);
+  const y1 = Math.min(cell.y1, bounds.y1);
+  if (x1 - x0 < 0.004 || y1 - y0 < 0.004) return null;
+  return rectPoints([x0, y0], [x1, y1]);
+}
+
+async function readOneCell(flightIndex, field, points) {
+  const response = await fetch("/api/ocr-region", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      side: cellSide(field),
+      field,
+      points,
+    }),
+  });
+  const result = await response.json();
+  if (!response.ok || result.error || !result.text) return false;
+  applyFieldValue(flightIndex, field, result.text);
+  return true;
+}
+
+async function readSelectedRegion() {
+  if (state.selectedCell) {
+    await readSelectedCell();
+    rememberCurrentBox();
+    return;
+  }
+  if (!state.ocrPoints || (!state.selectedColumn && state.selectedRow == null)) return;
+  rememberCurrentBox();
+  const bounds = boxBounds(state.ocrPoints);
+  const jobs = [];
+  if (state.selectedColumn) {
+    state.flights.forEach((flight, index) => {
+      const cell = fieldBox(index, state.selectedColumn);
+      const points = cell && clipBoxToBounds(cell, bounds);
+      if (points) jobs.push({ index, field: state.selectedColumn, points });
+    });
+  } else {
+    const side = activeOcrSide();
+    const fields = side === "right"
+      ? ["landings", "dual", "xc", "night", "solo", "pic", "remarks"]
+      : ["date", "aircraftId", "from", "to", "total", "landings"];
+    fields.forEach((field) => {
+      const cell = fieldBox(state.selectedRow, field);
+      const points = cell && clipBoxToBounds(cell, bounds);
+      if (points) jobs.push({ index: state.selectedRow, field, points });
+    });
+  }
+  let filled = 0;
+  for (let index = 0; index < jobs.length; index += 1) {
+    const job = jobs[index];
+    setCellReadStatus(`Reading ${job.field} ${index + 1} of ${jobs.length}...`);
+    if (await readOneCell(job.index, job.field, job.points)) filled += 1;
+  }
+  render();
+  setCellReadStatus(filled ? `Read ${filled} cell${filled === 1 ? "" : "s"} from that box.` : "No text found in that box.");
+}
+
 async function readSelectedCell() {
   if (!state.selectedCell || !state.ocrPoints) return;
   setCellReadStatus("Reading the selected cell...");
@@ -1017,7 +1250,10 @@ function enableCellBox(figure, image) {
     if (!boxDrag) return;
     const shouldRead = canEditCellBox(side);
     boxDrag = null;
-    if (shouldRead) readSelectedCell();
+    if (shouldRead) {
+      rememberCurrentBox();
+      readSelectedRegion();
+    }
   });
 }
 
@@ -1146,7 +1382,7 @@ function enablePhotoPan(figure) {
     event.preventDefault();
   });
   figure.addEventListener("pointerdown", (event) => {
-    if (state.selectedCell) return;
+    if (activeOcrSide()) return;
     if (event.target.closest("label, button, input, figcaption")) return;
     if (!figure.querySelector("img")?.getAttribute("src")) return;
     event.preventDefault();
