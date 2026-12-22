@@ -105,19 +105,259 @@ def ocr_image(image) -> list[dict]:
     return [box for box in boxes if box["text"]]
 
 
-def ocr_drawn_region(side: str, x0: float, y0: float, x1: float, y1: float) -> dict:
+def _order_quad(points: list[list[float]]) -> list[list[float]]:
+    pts = sorted(points, key=lambda point: (point[1], point[0]))
+    top = sorted(pts[:2], key=lambda point: point[0])
+    bottom = sorted(pts[2:], key=lambda point: point[0])
+    return [top[0], top[1], bottom[1], bottom[0]]
+
+
+def _expand_quad(points: list[list[float]], pad: float = 0.012) -> list[list[float]]:
+    cx = sum(point[0] for point in points) / len(points)
+    cy = sum(point[1] for point in points) / len(points)
+    expanded = []
+    for x, y in points:
+        expanded.append([
+            min(1.0, max(0.0, x + (pad if x >= cx else -pad))),
+            min(1.0, max(0.0, y + (pad if y >= cy else -pad))),
+        ])
+    if pad < 0 and (expanded[2][1] <= expanded[0][1] or expanded[1][0] <= expanded[0][0]):
+        return points
+    return expanded
+
+
+def _warp_quad(image, points: list[list[float]]):
+    import numpy as np
+    height, width = image.shape[:2]
+    src = np.array([[point[0] * width, point[1] * height] for point in _order_quad(points)], dtype="float32")
+    box_w = int(max(np.linalg.norm(src[1] - src[0]), np.linalg.norm(src[2] - src[3]), 8))
+    box_h = int(max(np.linalg.norm(src[3] - src[0]), np.linalg.norm(src[2] - src[1]), 8))
+    dst = np.array([[0, 0], [box_w - 1, 0], [box_w - 1, box_h - 1], [0, box_h - 1]], dtype="float32")
+    matrix = cv2.getPerspectiveTransform(src, dst)
+    return cv2.warpPerspective(image, matrix, (box_w, box_h))
+
+
+def _ocr_padded(crop, scale: float, clahe: bool, detect: bool) -> tuple[str, float]:
+    image = crop
+    if clahe:
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(gray)
+        image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    big = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(big, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    result, _ = engine()(padded, use_det=detect, use_cls=False, use_rec=True)
+    if not result:
+        return "", 0.0
+    if detect:
+        ordered = sorted(result, key=lambda item: (round(min(point[1] for point in item[0]) / 18), min(point[0] for point in item[0])))
+        text = " ".join(str(item[1]).strip() for item in ordered if str(item[1]).strip())
+        score = sum(float(item[2]) for item in ordered) / len(ordered)
+        return text, score
+    return str(result[0][0]).strip(), float(result[0][1])
+
+
+def _field_score(text: str, field: str) -> tuple[int, int]:
+    cleaned = _clean_region_text(text, field)
+    if field == "date":
+        return (2 if re.fullmatch(r"\d{2}-\d{2}", cleaned) else 0, len(cleaned))
+    if field in {"from", "to"}:
+        return (2 if re.fullmatch(r"[A-Z0-9]{3,4}", cleaned) else 0, len(cleaned))
+    if field in {"total", "dual", "pic", "night", "solo", "xc"}:
+        separate = len(re.findall(r"\d+", text)) >= 2
+        return (3 if separate and re.fullmatch(r"\d\.\d", cleaned) else 2 if re.fullmatch(r"\d\.\d", cleaned) else 0, len(cleaned))
+    if field == "landings":
+        return (2 if re.fullmatch(r"\d{1,2}", cleaned) else 0, len(cleaned))
+    if field == "aircraftId":
+        return (2 if re.fullmatch(r"N\d{4,5}", cleaned) else 0, len(cleaned))
+    if field == "remarks":
+        return (1 if cleaned else 0, len(cleaned))
+    return (1 if cleaned else 0, len(cleaned))
+
+
+def _read_crop(crop, field: str = "") -> tuple[str, float]:
+    if crop.size == 0:
+        return "", 0.0
+    candidates = [
+        _ocr_padded(crop, 3.5, False, True),
+        _ocr_padded(crop, 4.0, False, True),
+        _ocr_padded(crop, 5.0, True, True),
+        _ocr_padded(crop, 4.0, True, False),
+        _ocr_padded(crop, 3.5, False, False),
+    ]
+    if field == "remarks":
+        best = max(candidates, key=lambda item: (item[1], len(item[0])))
+    else:
+        best = max(candidates, key=lambda item: (*_field_score(item[0], field), item[1], len(item[0])))
+    return best
+
+
+def _clean_region_text(text: str, field: str) -> str:
+    raw = " ".join(text.split())
+    if field in {"total", "dual", "pic", "night", "solo", "xc"}:
+        parts = re.findall(r"\d+", raw)
+        if len(parts) >= 2:
+            return f"{int(parts[0])}.{parts[1][0]}"
+        if len(parts) == 1 and len(parts[0]) == 2 and "." not in raw:
+            return f"{parts[0][0]}.{parts[0][1]}"
+        if parts:
+            return raw.replace(" ", "")
+    if field == "landings":
+        digits = _hour_half_digits(raw)
+        return digits or raw
+    if field in {"from", "to", "route"}:
+        return re.sub(r"[^A-Za-z0-9 ]", "", raw).upper()
+    if field == "aircraftId":
+        runs = re.findall(r"\d{4,5}", raw)
+        if runs:
+            return f"N{runs[-1]}"
+        digits = re.sub(r"\D", "", raw)
+        return f"N{digits}" if digits else raw
+    if field == "date":
+        return _normalize_date_reading(raw) or raw
+    return raw
+
+
+def _normalize_hours_reading(text: str) -> str:
+    raw = " ".join(text.split())
+    if re.fullmatch(r"\d{1,2}\.\d", raw):
+        whole, tenth = raw.split(".")
+        return f"{int(whole)}.{tenth}"
+    if re.fullmatch(r"\.\d", raw):
+        return f"0.{raw[1]}"
+    if re.fullmatch(r"\d{1,2}", raw):
+        if len(raw) == 2:
+            return f"{raw[0]}.{raw[1]}"
+        return f"{int(raw)}.0"
+    parts = re.findall(r"\d+", raw)
+    if len(parts) >= 2:
+        return f"{int(parts[0])}.{parts[1][0]}"
+    if len(parts) == 1:
+        return _normalize_hours_reading(parts[0])
+    return ""
+
+
+def _normalize_date_reading(text: str) -> str:
+    mapped = (
+        text.upper()
+        .replace("O", "0")
+        .replace("I", "1")
+        .replace("L", "1")
+        .replace("|", "1")
+        .replace("S", "5")
+        .replace("B", "8")
+    )
+    return parse_date(mapped) or parse_date(mapped.replace(" ", "/")) or parse_date(mapped.replace(".", "/"))
+
+
+def _hour_half_digits(text: str) -> str:
+    mapped = text.upper().replace("O", "0").replace("U", "1").replace("I", "1").replace("L", "1").replace("|", "1")
+    return re.sub(r"\D", "", mapped)
+
+
+def _read_hour_half(crop) -> tuple[str, float]:
+    text, score = _ocr_padded(crop, 5.0, False, False)
+    digits = _hour_half_digits(text)
+    if len(digits) == 1 and score >= 0.7:
+        return digits, score
+    text, score = _read_crop(crop, "landings")
+    digits = _hour_half_digits(text)
+    if digits:
+        return digits, score
+    text, score = _ocr_padded(crop, 6.0, True, False)
+    digits = _hour_half_digits(text)
+    if digits:
+        return digits, score
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    inset = max(4, crop.shape[1] // 8)
+    inner = gray[:, inset:max(inset + 1, crop.shape[1] - inset)]
+    ink = inner < 150
+    cols = [index for index, value in enumerate(ink.mean(axis=0)) if value > 0.12]
+    if cols and cols[-1] - cols[0] <= 16 and ink.mean() > 0.01:
+        return "1", 0.4
+    return "", score
+
+
+def ocr_drawn_region(side: str, points: list[list[float]], field: str = "") -> dict:
     path = page_image(side)
     if path is None:
         raise FileNotFoundError(f"Upload the {side} page photo first.")
+    if len(points) < 4:
+        raise ValueError("Draw a box with four corners.")
     image = read_image(path)
     height, width = image.shape[:2]
-    left, right = sorted((x0, x1))
-    top, bottom = sorted((y0, y1))
-    if max(abs(left), abs(right), abs(top), abs(bottom)) <= 1.5:
-        left, right = left * width, right * width
-        top, bottom = top * height, bottom * height
-    text, score = ocr_cell(image, left, right, top, bottom)
-    return {"text": text, "score": score, "side": side}
+    hour_field = field in {"total", "dual", "pic", "night", "solo", "xc"}
+    if hour_field:
+        ordered = _order_quad(points[:4])
+        ordered = [
+            [min(1.0, max(0.0, point[0] + (-0.008 if index in (0, 3) else 0.008))),
+             min(1.0, max(0.0, point[1] + (-0.002 if index in (0, 1) else 0.002)))]
+            for index, point in enumerate(ordered)
+        ]
+    else:
+        pad_frac = -0.004 if field == "remarks" else 0.006
+        ordered = _order_quad(_expand_quad(points[:4], pad=pad_frac))
+    xs = [point[0] * width for point in ordered]
+    ys = [point[1] * height for point in ordered]
+    pad = 2 if hour_field else 8
+    crop = image[max(0, int(min(ys)) - pad):min(height, int(max(ys)) + pad), max(0, int(min(xs)) - pad):min(width, int(max(xs)) + pad)]
+    if hour_field and crop.size:
+        trim = max(1, crop.shape[0] // 10)
+        crop = crop[trim:crop.shape[0] - trim, :]
+    if field in {"total", "dual", "pic", "night", "solo", "xc"} and crop.size:
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        darkness = (gray < 140).mean(axis=0)
+        mid = len(darkness) // 2
+        window = darkness[max(0, mid - 18):min(len(darkness), mid + 18)]
+        split = max(0, mid - 18) + int(window.argmax()) if len(window) else mid
+        left_text, left_score = _read_hour_half(crop[:, :max(8, split - 2)])
+        right_text, right_score = _read_hour_half(crop[:, min(crop.shape[1] - 8, split + 2):])
+        if len(left_text) > 1:
+            left_text = left_text[-1]
+        if len(right_text) > 1:
+            right_text = right_text[-1]
+        text = hours_from_pair(left_text, right_text)
+        raw = f"{left_text} | {right_text}"
+        if field in {"total", "dual"}:
+            parsed = _normalize_hours_reading(text)
+            if parsed:
+                return {"text": parsed, "raw": raw, "score": (left_score + right_score) / 2, "side": side, "format": "0.0"}
+            return {
+                "text": "",
+                "raw": raw,
+                "score": (left_score + right_score) / 2,
+                "side": side,
+                "format": "0.0",
+                "suggestion": "Use hours with one decimal, for example 0.6.",
+            }
+        if text:
+            return {"text": text, "raw": raw, "score": (left_score + right_score) / 2, "side": side}
+    text, score = _read_crop(crop, field)
+    cleaned = _clean_region_text(text, field)
+    if field in {"total", "dual"}:
+        parsed = _normalize_hours_reading(cleaned) or _normalize_hours_reading(text)
+        if parsed:
+            return {"text": parsed, "raw": text, "score": score, "side": side, "format": "0.0"}
+        return {
+            "text": "",
+            "raw": text,
+            "score": score,
+            "side": side,
+            "format": "0.0",
+            "suggestion": "Use hours with one decimal, for example 0.6.",
+        }
+    if field == "date":
+        parsed = _normalize_date_reading(cleaned) or _normalize_date_reading(text)
+        if parsed:
+            return {"text": parsed, "raw": text, "score": score, "side": side, "format": "MM-DD"}
+        return {
+            "text": "",
+            "raw": text,
+            "score": score,
+            "side": side,
+            "format": "MM-DD",
+            "suggestion": "Use MM-DD, for example 04-02.",
+        }
+    return {"text": cleaned, "raw": text, "score": score, "side": side}
 
 
 def read_image(path: Path):
@@ -350,7 +590,7 @@ def right_layout(image) -> dict:
     if not edges:
         return {"width": width, "height": height, "rows": []}
     fields = {
-        "landings": (columns[0], columns[1]),
+        "landings": (columns[1], columns[2]),
         "dual": (columns[3], columns[4]),
         "xc": (columns[4], columns[5]),
         "night": (columns[5], columns[6]),

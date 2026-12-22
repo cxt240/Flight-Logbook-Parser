@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Logbook review</title>
-  <link rel="stylesheet" href="review.css?v=row-reocr">
+  <link rel="stylesheet" href="review.css?v=drop-preview">
 </head>
 <body>
   <header class="top">
@@ -136,11 +136,8 @@
       <h2>Flights</h2>
       <button type="button" id="addFlightBtn" class="secondary">Add flight</button>
     </div>
-    <p class="hint">Drag a row to rearrange it, or use Insert below to add a row between flights. Click a flight cell to highlight it, then use Re-OCR cell to draw that cell on the photo and read it again. Remarks use the browser spellchecker. Route holds intermediate airport codes, separated by spaces.</p>
-    <div class="cell-tools" id="cellTools" hidden>
-      <span id="cellToolsLabel">No cell selected.</span>
-      <button type="button" id="reocrBtn">Re-OCR cell</button>
-    </div>
+    <p class="hint">Drag the hamburger to reorder a flight. A blue line shows where the row will land. Click the hamburger to insert or delete a row. Dates use MM-DD, such as 04-02. Total and dual use hours with one decimal, such as 0.6. Click a cell to select it before drawing or adjusting a box on the photo. Drag a corner to adjust the box, or drag a new box, and the selected cell is read again. Remarks use the browser spellchecker. Route holds intermediate airport codes, separated by spaces.</p>
+    <p class="hint" id="cellReadStatus"></p>
     <div class="table-wrap">
       <table id="flightTable">
         <thead>
@@ -159,7 +156,6 @@
             <th>Solo</th>
             <th>XC</th>
             <th>Remarks</th>
-            <th></th>
           </tr>
         </thead>
         <tbody></tbody>
@@ -178,25 +174,6 @@
   </div>
   </div>
 
-  <div class="ocr-modal" id="ocrModal" hidden>
-    <div class="ocr-dialog">
-      <div class="section-head">
-        <h2>Re-OCR cell</h2>
-        <button type="button" id="ocrModalClose" class="secondary">Close</button>
-      </div>
-      <p class="hint" id="ocrModalHint">Drag a box around the handwriting for the selected cell.</p>
-      <div class="ocr-draw" id="ocrDraw">
-        <img id="ocrDrawImage" alt="Page photo for cell OCR" draggable="false">
-        <div class="ocr-box" id="ocrBox" hidden></div>
-      </div>
-      <p id="ocrModalResult" class="hint">Draw a box, then read the cell.</p>
-      <div class="actions">
-        <button type="button" id="ocrReadBtn">Read drawn cell</button>
-        <button type="button" id="ocrApplyBtn" class="secondary" disabled>Use this text</button>
-      </div>
-    </div>
-  </div>
-
-  <script src="review.js?v=row-reocr"></script>
+  <script src="review.js?v=hour-format"></script>
 </body>
 </html>

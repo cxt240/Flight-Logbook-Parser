@@ -145,6 +145,10 @@ input, textarea {
   touch-action: none;
 }
 
+.photo-dock.cell-box-edit .photo-frame {
+  cursor: crosshair;
+}
+
 .photo-dock figure.dragging .photo-frame {
   cursor: grabbing;
 }
@@ -155,6 +159,20 @@ input, textarea {
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+
+.photo-marks .ocr-edit-box {
+  fill: rgba(31, 78, 121, 0.18);
+  stroke: #1f4e79;
+  stroke-width: 0.004;
+}
+
+.photo-marks .ocr-handle {
+  fill: #fffdf8;
+  stroke: #1f4e79;
+  stroke-width: 0.003;
+  pointer-events: auto;
+  cursor: nwse-resize;
 }
 
 .photo-marks polygon {
@@ -257,48 +275,43 @@ td.narrow input { width: 72px; min-width: 72px; }
 td.date input { width: 132px; min-width: 132px; }
 #flightTable td:nth-child(2) input { min-width: 96px; }
 td.remarks textarea { min-width: 220px; min-height: 42px; resize: vertical; }
-.row-tools { white-space: nowrap; }
-.row-tools button { margin: 0 4px 4px 0; padding: 4px 8px; }
-tr.dragging-row { opacity: 0.55; }
-.cell-tools {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin: 8px 0;
+.row-tools { width: 36px; }
+.row-menu-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: #e7eef5;
+  color: var(--accent);
+  font-size: 16px;
+  line-height: 1;
+  cursor: grab;
 }
-.cell-tools[hidden] { display: none; }
-.ocr-modal {
+.row-menu-btn:active { cursor: grabbing; }
+.row-menu {
   position: fixed;
-  inset: 0;
-  background: rgba(29, 36, 48, 0.45);
-  z-index: 8;
+  z-index: 7;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-.ocr-modal[hidden] { display: none; }
-.ocr-dialog {
+  flex-direction: column;
+  min-width: 148px;
+  padding: 4px;
   background: var(--card);
-  border-radius: 10px;
-  padding: 16px;
-  width: min(920px, 100%);
-  max-height: calc(100vh - 40px);
-  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(29, 36, 48, 0.12);
 }
-.ocr-draw {
-  position: relative;
-  margin: 10px 0;
-  cursor: crosshair;
-  touch-action: none;
+.row-menu[hidden] { display: none; }
+.row-menu button {
+  margin: 0;
+  padding: 7px 10px;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+  border-radius: 6px;
 }
-.ocr-draw img { width: 100%; height: auto; }
-.ocr-box {
-  position: absolute;
-  border: 2px solid #1f4e79;
-  background: rgba(31, 78, 121, 0.22);
-  pointer-events: none;
-}
+.row-menu button:hover { background: #e7eef5; }
+tr.dragging-row { opacity: 0.55; }
+tr.drop-before td { box-shadow: inset 0 3px 0 #1f4e79; }
+tr.drop-after td { box-shadow: inset 0 -3px 0 #1f4e79; }
 
 .preview {
   background: #1d2430;

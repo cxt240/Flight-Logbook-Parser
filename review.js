@@ -6,6 +6,7 @@ const state = {
   aircraftIds: [],
   selectedAircraft: "",
   selectedCell: null,
+  ocrPoints: null,
   layout: { left: { rows: [] }, right: { rows: [] } },
   flights: [],
   pageTotals: { hours: "", dual: "", landings: "" },
@@ -90,6 +91,25 @@ function exportDate(md) {
   const parts = md.split("-");
   if (parts.length !== 2 || !parts[0] || !parts[1]) return md;
   return `${state.year}-${parts[0]}-${parts[1]}`;
+}
+
+function normalizeHoursInput(value) {
+  const raw = value.trim();
+  if (/^\d{1,2}\.\d$/.test(raw)) return `${Number(raw.split(".")[0])}.${raw.split(".")[1]}`;
+  if (/^\.\d$/.test(raw)) return `0.${raw[1]}`;
+  if (/^\d$/.test(raw)) return `${raw}.0`;
+  if (/^\d{2}$/.test(raw)) return `${raw[0]}.${raw[1]}`;
+  return "";
+}
+
+function normalizeDateInput(value) {
+  const compact = value.trim().replace(/[.\s]/g, "/");
+  const match = compact.match(/^(\d{1,2})[/-](\d{1,2})$/) || compact.match(/^(\d{2})(\d{2})$/);
+  if (!match) return "";
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return "";
+  return `${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 function blankRow(width) {
@@ -306,6 +326,7 @@ function highlightAirportCells() {
   }
   renderPhotoMarks();
   updateCellTools();
+  syncCellBoxMode();
 }
 
 function renderPhotoMarks() {
@@ -329,22 +350,39 @@ function renderPhotoMarks() {
     if (aircraftIds.size > 0 && aircraftIds.has((flight.aircraftId || "").trim().toUpperCase())) {
       marks.push(polygonMarkup(row.aircraftId));
     }
-    if (selectedFlight && selectedFlight.pageRow === index) {
-      const field = state.selectedCell.field === "route" ? ["from", "to"] : [state.selectedCell.field];
-      field.forEach((key) => marks.push(polygonMarkup(row[key])));
-    }
     return marks.join("");
-  }).join("");
+  }).join("") + editableBoxMarkup("left");
   rightSvg.innerHTML = rightRows.map((row, index) => {
-    if (!selectedFlight || selectedFlight.pageRow !== index) return "";
+    if (!selectedFlight || selectedFlight.pageRow !== index || state.ocrPoints) return "";
     return polygonMarkup(row[state.selectedCell.field]);
-  }).join("");
+  }).join("") + editableBoxMarkup("right");
+}
+
+function editableBoxMarkup(side) {
+  if (!state.selectedCell || !state.ocrPoints || cellSide(state.selectedCell.field) !== side) return "";
+  const points = state.ocrPoints.map((point) => point.join(",")).join(" ");
+  const handles = state.ocrPoints.map((point, index) => (
+    `<circle class="ocr-handle" data-vertex="${index}" cx="${point[0]}" cy="${point[1]}" r="0.012"></circle>`
+  )).join("");
+  return `<polygon class="ocr-edit-box" points="${points}"></polygon>${handles}`;
+}
+
+function canEditCellBox(side) {
+  return Boolean(state.selectedCell) && cellSide(state.selectedCell.field) === side;
+}
+
+function syncCellBoxMode() {
+  const dock = document.querySelector(".photo-dock");
+  if (dock) dock.classList.toggle("cell-box-edit", Boolean(state.selectedCell));
 }
 
 function clearHighlights() {
   state.selectedAirport = "";
   state.selectedAircraft = "";
   state.selectedCell = null;
+  state.ocrPoints = null;
+  boxDrag = null;
+  syncCellBoxMode();
 }
 
 function selectAirport(ocr, scrollTarget) {
@@ -374,9 +412,11 @@ function selectAircraft(ocr, scrollTarget) {
 function selectFlightCell(flight, field) {
   clearHighlights();
   state.selectedCell = { flight, field };
+  state.ocrPoints = layoutBoxForSelection();
   const rightFields = ["dual", "remarks", "pic", "night", "solo", "xc"];
   showSide(rightFields.includes(field) || field === "landings" ? "right" : "left");
   highlightAirportCells();
+  if (state.ocrPoints) readSelectedCell();
 }
 
 function applyAircraftId(index, confirmed) {
@@ -449,38 +489,60 @@ function blankFlight() {
   };
 }
 
+function cellSide(field) {
+  return ["dual", "remarks", "pic", "night", "solo", "xc", "landings"].includes(field) ? "right" : "left";
+}
+
+function layoutBoxForSelection() {
+  if (!state.selectedCell) return null;
+  const flight = state.flights[state.selectedCell.flight];
+  if (!flight || flight.pageRow == null) return null;
+  const side = cellSide(state.selectedCell.field);
+  const row = state.layout?.[side]?.rows?.[flight.pageRow];
+  if (!row) return null;
+  const field = state.selectedCell.field === "route" ? "from" : state.selectedCell.field;
+  return row[field] ? row[field].map((point) => [...point]) : null;
+}
+
+function setCellReadStatus(text) {
+  const status = document.querySelector("#cellReadStatus");
+  if (status) status.textContent = text || "";
+}
+
 function updateCellTools() {
-  const tools = document.querySelector("#cellTools");
-  const label = document.querySelector("#cellToolsLabel");
   if (!state.selectedCell) {
-    tools.hidden = true;
+    state.ocrPoints = null;
+    setCellReadStatus("Select a flight cell before drawing or adjusting a box on the photo.");
+    syncCellBoxMode();
     return;
   }
-  tools.hidden = false;
-  label.textContent = `Selected row ${state.selectedCell.flight + 1}, ${state.selectedCell.field}.`;
+  if (!state.ocrPoints) state.ocrPoints = layoutBoxForSelection();
+  syncCellBoxMode();
 }
 
 function renderFlights() {
   flightBody.innerHTML = state.flights.map((flight, index) => `
     <tr data-flight-row="${index}">
       <td class="row-tools">
-        <button type="button" class="secondary" draggable="true" data-drag-row="${index}">Drag</button>
-        <button type="button" class="secondary" data-insert="${index}">Insert below</button>
+        <button type="button" class="row-menu-btn" draggable="true" data-row-menu="${index}" data-drag-row="${index}" aria-label="Row options" aria-haspopup="true" title="Click for options, drag to reorder">☰</button>
+        <div class="row-menu" hidden>
+          <button type="button" data-insert="${index}">Insert below</button>
+          <button type="button" data-remove="${index}">Delete</button>
+        </div>
       </td>
-      <td class="date ${flight.flags?.includes("date") ? "flag" : ""}"><input data-flight="${index}" data-key="date" value="${flight.date}"></td>
+      <td class="date ${flight.flags?.includes("date") ? "flag" : ""}"><input data-flight="${index}" data-key="date" value="${flight.date}" placeholder="MM-DD" title="Month and day, for example 04-02"></td>
       <td class="${flight.flags?.includes("aircraftId") ? "flag" : ""}"><input data-flight="${index}" data-key="aircraftId" value="${flight.aircraftId}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="from" value="${flight.from}"></td>
       <td><input data-flight="${index}" data-key="route" value="${flight.route || ""}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="to" value="${flight.to}"></td>
-      <td class="narrow ${flight.flags?.includes("total") ? "flag" : ""}"><input data-flight="${index}" data-key="total" value="${flight.total}"></td>
-      <td class="narrow ${flight.flags?.includes("dual") ? "flag" : ""}"><input data-flight="${index}" data-key="dual" value="${flight.dual}"></td>
+      <td class="narrow ${flight.flags?.includes("total") ? "flag" : ""}"><input data-flight="${index}" data-key="total" value="${flight.total}" placeholder="0.0" title="Hours with one decimal, for example 0.6"></td>
+      <td class="narrow ${flight.flags?.includes("dual") ? "flag" : ""}"><input data-flight="${index}" data-key="dual" value="${flight.dual}" placeholder="0.0" title="Hours with one decimal, for example 0.6"></td>
       <td class="narrow ${flight.flags?.includes("landings") ? "flag" : ""}"><input data-flight="${index}" data-key="landings" value="${flight.landings}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="pic" value="${flight.pic}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="night" value="${flight.night}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="solo" value="${flight.solo}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="xc" value="${flight.xc}"></td>
       <td class="remarks ${flight.flags?.includes("remarks") ? "flag" : ""}"><textarea data-flight="${index}" data-key="remarks" spellcheck="true" lang="en">${flight.remarks}</textarea></td>
-      <td><button type="button" class="secondary" data-remove="${index}">Remove</button></td>
     </tr>
   `).join("");
 }
@@ -622,6 +684,27 @@ document.body.addEventListener("input", (event) => {
 
 document.body.addEventListener("change", (event) => {
   const target = event.target;
+  if (target.dataset.flight && target.dataset.key === "date") {
+    const normalized = normalizeDateInput(target.value);
+    if (normalized) {
+      target.value = normalized;
+      state.flights[Number(target.dataset.flight)].date = normalized;
+      renderPreview();
+    } else if (target.value.trim()) {
+      setCellReadStatus("Dates use MM-DD, for example 04-02.");
+    }
+  }
+  if (target.dataset.flight && (target.dataset.key === "total" || target.dataset.key === "dual")) {
+    const normalized = normalizeHoursInput(target.value);
+    if (normalized) {
+      target.value = normalized;
+      state.flights[Number(target.dataset.flight)][target.dataset.key] = normalized;
+      renderTotals();
+      renderPreview();
+    } else if (target.value.trim()) {
+      setCellReadStatus("Total and dual use hours with one decimal, for example 0.6.");
+    }
+  }
   if (target.dataset.airport) {
     const airport = state.airports[Number(target.dataset.airport)];
     applyAirport(Number(target.dataset.airport), target.value);
@@ -667,7 +750,34 @@ document.body.addEventListener("change", (event) => {
   }
 });
 
+function closeRowMenus() {
+  document.querySelectorAll("#flightTable .row-menu").forEach((menu) => {
+    menu.hidden = true;
+  });
+}
+
+let rowMenuOpenedAt = 0;
+
+function openRowMenu(button) {
+  const menu = button.closest(".row-tools").querySelector(".row-menu");
+  const alreadyOpen = !menu.hidden;
+  closeRowMenus();
+  if (alreadyOpen) return;
+  const rect = button.getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.left = `${Math.min(rect.right + 4, window.innerWidth - 168)}px`;
+  menu.style.top = `${rect.top}px`;
+  rowMenuOpenedAt = Date.now();
+}
+
 document.body.addEventListener("click", (event) => {
+  const menuButton = event.target.closest("[data-row-menu]");
+  if (menuButton) {
+    if (Date.now() - rowMenuDragEndedAt < 300) return;
+    openRowMenu(menuButton);
+    return;
+  }
+  if (!event.target.closest(".row-menu")) closeRowMenus();
   if (event.target.dataset.airportPlace) {
     selectAirport(event.target.dataset.airportPlace, {
       flight: Number(event.target.dataset.flight),
@@ -692,19 +802,58 @@ document.body.addEventListener("click", (event) => {
   }
   if (event.target.dataset.insert !== undefined) {
     state.flights.splice(Number(event.target.dataset.insert) + 1, 0, blankFlight());
+    closeRowMenus();
     render();
   }
   const remove = event.target.dataset.remove;
   if (remove !== undefined) {
     state.flights.splice(Number(remove), 1);
+    closeRowMenus();
     render();
+  }
+  if (
+    state.selectedCell
+    && !event.target.closest("#flightTable [data-flight]")
+    && !event.target.closest(".photo-dock")
+    && !event.target.closest(".row-tools")
+  ) {
+    clearHighlights();
+    highlightAirportCells();
   }
 });
 
 let dragFlightIndex = null;
+let dropInsertIndex = null;
+let rowMenuDragEndedAt = 0;
+
+function clearDropPreview() {
+  dropInsertIndex = null;
+  document.querySelectorAll("#flightTable tr.drop-before, #flightTable tr.drop-after").forEach((row) => {
+    row.classList.remove("drop-before", "drop-after");
+  });
+}
+
+function dropIndexFromEvent(event) {
+  const row = event.target.closest("[data-flight-row]");
+  if (!row) return null;
+  const rect = row.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  return Number(row.dataset.flightRow) + (after ? 1 : 0);
+}
+
+function showDropPreview(insertIndex) {
+  clearDropPreview();
+  dropInsertIndex = insertIndex;
+  const rows = [...flightBody.querySelectorAll("[data-flight-row]")];
+  if (!rows.length) return;
+  if (insertIndex >= rows.length) rows[rows.length - 1].classList.add("drop-after");
+  else rows[insertIndex].classList.add("drop-before");
+}
+
 flightBody.addEventListener("dragstart", (event) => {
   const handle = event.target.closest("[data-drag-row]");
   if (!handle) return;
+  closeRowMenus();
   dragFlightIndex = Number(handle.dataset.dragRow);
   handle.closest("tr").classList.add("dragging-row");
   event.dataTransfer.effectAllowed = "move";
@@ -713,14 +862,21 @@ flightBody.addEventListener("dragstart", (event) => {
 flightBody.addEventListener("dragover", (event) => {
   if (dragFlightIndex === null) return;
   event.preventDefault();
+  const insertIndex = dropIndexFromEvent(event);
+  if (insertIndex === null) return;
+  showDropPreview(insertIndex);
 });
 flightBody.addEventListener("drop", (event) => {
-  const row = event.target.closest("[data-flight-row]");
-  if (dragFlightIndex === null || !row) return;
+  if (dragFlightIndex === null) return;
   event.preventDefault();
-  const targetIndex = Number(row.dataset.flightRow);
-  if (targetIndex === dragFlightIndex) return;
+  const insertIndex = dropInsertIndex ?? dropIndexFromEvent(event);
+  clearDropPreview();
+  if (insertIndex === null || insertIndex === dragFlightIndex || insertIndex === dragFlightIndex + 1) {
+    dragFlightIndex = null;
+    return;
+  }
   const [moved] = state.flights.splice(dragFlightIndex, 1);
+  const targetIndex = insertIndex > dragFlightIndex ? insertIndex - 1 : insertIndex;
   state.flights.splice(targetIndex, 0, moved);
   dragFlightIndex = null;
   state.selectedCell = null;
@@ -728,8 +884,18 @@ flightBody.addEventListener("drop", (event) => {
 });
 flightBody.addEventListener("dragend", () => {
   dragFlightIndex = null;
+  clearDropPreview();
   document.querySelectorAll("tr.dragging-row").forEach((row) => row.classList.remove("dragging-row"));
+  rowMenuDragEndedAt = Date.now();
 });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeRowMenus();
+});
+document.querySelector("#flightTable").closest(".table-wrap").addEventListener("scroll", () => {
+  if (Date.now() - rowMenuOpenedAt < 250) return;
+  closeRowMenus();
+});
+window.addEventListener("resize", closeRowMenus);
 
 ocrBtn.addEventListener("click", () => {
   runOcr().catch((error) => {
@@ -752,109 +918,111 @@ document.querySelector("#addFlightBtn").addEventListener("click", () => {
   render();
 });
 
-const ocrModal = document.querySelector("#ocrModal");
-const ocrDraw = document.querySelector("#ocrDraw");
-const ocrDrawImage = document.querySelector("#ocrDrawImage");
-const ocrBox = document.querySelector("#ocrBox");
-const ocrModalResult = document.querySelector("#ocrModalResult");
-const ocrApplyBtn = document.querySelector("#ocrApplyBtn");
-let drawStart = null;
-let drawBox = null;
-let ocrModalText = "";
+let boxDrag = null;
 
-function cellSide(field) {
-  return ["dual", "remarks", "pic", "night", "solo", "xc", "landings"].includes(field) ? "right" : "left";
+function photoPoint(event, image) {
+  const rect = image.getBoundingClientRect();
+  return [
+    Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+    Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+  ];
 }
 
-function openReocr() {
-  if (!state.selectedCell) return;
-  const side = cellSide(state.selectedCell.field);
-  const image = side === "left" ? photoLeft : photoRight;
-  if (!image.getAttribute("src")) {
-    state.status = `Upload the ${side} page before re-OCR.`;
-    statusEl.textContent = state.status;
-    return;
-  }
-  ocrDrawImage.src = image.src;
-  ocrBox.hidden = true;
-  drawBox = null;
-  ocrModalText = "";
-  ocrApplyBtn.disabled = true;
-  ocrModalResult.textContent = `Draw a box around row ${state.selectedCell.flight + 1} ${state.selectedCell.field}, then read the cell.`;
-  document.querySelector("#ocrModalHint").textContent = `Drawing on the ${side} page for row ${state.selectedCell.flight + 1} ${state.selectedCell.field}.`;
-  ocrModal.hidden = false;
+function rectPoints(a, b) {
+  const x0 = Math.min(a[0], b[0]);
+  const y0 = Math.min(a[1], b[1]);
+  const x1 = Math.max(a[0], b[0]);
+  const y1 = Math.max(a[1], b[1]);
+  return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
 }
 
-function drawPoint(event) {
-  const rect = ocrDrawImage.getBoundingClientRect();
-  return {
-    x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
-    y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
-  };
-}
-
-function showDrawBox(box) {
-  ocrBox.hidden = false;
-  ocrBox.style.left = `${Math.min(box.x0, box.x1) * 100}%`;
-  ocrBox.style.top = `${Math.min(box.y0, box.y1) * 100}%`;
-  ocrBox.style.width = `${Math.abs(box.x1 - box.x0) * 100}%`;
-  ocrBox.style.height = `${Math.abs(box.y1 - box.y0) * 100}%`;
-}
-
-ocrDraw.addEventListener("pointerdown", (event) => {
-  drawStart = drawPoint(event);
-  drawBox = { x0: drawStart.x, y0: drawStart.y, x1: drawStart.x, y1: drawStart.y };
-  showDrawBox(drawBox);
-  ocrDraw.setPointerCapture(event.pointerId);
-});
-ocrDraw.addEventListener("pointermove", (event) => {
-  if (!drawStart) return;
-  const point = drawPoint(event);
-  drawBox = { x0: drawStart.x, y0: drawStart.y, x1: point.x, y1: point.y };
-  showDrawBox(drawBox);
-});
-ocrDraw.addEventListener("pointerup", () => {
-  drawStart = null;
-});
-
-document.querySelector("#reocrBtn").addEventListener("click", openReocr);
-document.querySelector("#ocrModalClose").addEventListener("click", () => {
-  ocrModal.hidden = true;
-});
-document.querySelector("#ocrReadBtn").addEventListener("click", async () => {
-  if (!drawBox || Math.abs(drawBox.x1 - drawBox.x0) < 0.01 || Math.abs(drawBox.y1 - drawBox.y0) < 0.01) {
-    ocrModalResult.textContent = "Draw a box around the cell first.";
-    return;
-  }
-  ocrModalResult.textContent = "Reading the drawn cell...";
+async function readSelectedCell() {
+  if (!state.selectedCell || !state.ocrPoints) return;
+  setCellReadStatus("Reading the selected cell...");
   const response = await fetch("/api/ocr-region", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       side: cellSide(state.selectedCell.field),
-      x0: drawBox.x0,
-      y0: drawBox.y0,
-      x1: drawBox.x1,
-      y1: drawBox.y1,
+      field: state.selectedCell.field,
+      points: state.ocrPoints,
     }),
   });
   const result = await response.json();
   if (!response.ok || result.error) {
-    ocrModalResult.textContent = result.error || "Cell OCR failed.";
+    setCellReadStatus(result.error || "Cell OCR failed.");
     return;
   }
-  ocrModalText = result.text || "";
-  ocrApplyBtn.disabled = !ocrModalText;
-  ocrModalResult.textContent = ocrModalText ? `Read: ${ocrModalText}` : "No text found in that box.";
-});
-document.querySelector("#ocrApplyBtn").addEventListener("click", () => {
-  if (!state.selectedCell || !ocrModalText) return;
-  const flight = state.flights[state.selectedCell.flight];
-  flight[state.selectedCell.field] = ocrModalText;
-  flight.flags = (flight.flags || []).filter((flag) => flag !== state.selectedCell.field);
-  ocrModal.hidden = true;
-  render();
-});
+  if ((state.selectedCell.field === "total" || state.selectedCell.field === "dual") && !/^\d{1,2}\.\d$/.test(result.text || "")) {
+    const flight = state.flights[state.selectedCell.flight];
+    flight.flags = [...new Set([...(flight.flags || []), state.selectedCell.field])];
+    const cell = document.querySelector(`#flightTable [data-flight="${state.selectedCell.flight}"][data-key="${state.selectedCell.field}"]`);
+    if (cell) cell.closest("td").classList.add("flag");
+    const raw = result.raw || result.text || "nothing";
+    setCellReadStatus(`OCR read "${raw}". Total and dual use hours with one decimal, for example 0.6.`);
+    return;
+  }
+  if (state.selectedCell.field === "date" && !/^\d{2}-\d{2}$/.test(result.text || "")) {
+    const flight = state.flights[state.selectedCell.flight];
+    flight.flags = [...new Set([...(flight.flags || []), "date"])];
+    const cell = document.querySelector(`#flightTable [data-flight="${state.selectedCell.flight}"][data-key="date"]`);
+    if (cell) cell.closest("td").classList.add("flag");
+    const raw = result.raw || result.text || "nothing";
+    setCellReadStatus(`OCR read "${raw}". Dates use MM-DD, for example 04-02.`);
+    return;
+  }
+  if (result.text) {
+    const flight = state.flights[state.selectedCell.flight];
+    flight[state.selectedCell.field] = result.text;
+    flight.flags = (flight.flags || []).filter((flag) => flag !== state.selectedCell.field);
+    const input = document.querySelector(`#flightTable [data-flight="${state.selectedCell.flight}"][data-key="${state.selectedCell.field}"]`);
+    if (input) input.value = result.text;
+    renderPreview();
+    renderTotals();
+  }
+  if (state.selectedCell.field === "date" && result.text) {
+    setCellReadStatus(`Cell read: ${result.text}. Date format is MM-DD.`);
+    return;
+  }
+  if ((state.selectedCell.field === "total" || state.selectedCell.field === "dual") && result.text) {
+    setCellReadStatus(`Cell read: ${result.text}. Hours use one decimal, for example 0.6.`);
+    return;
+  }
+  setCellReadStatus(result.text ? `Cell read: ${result.text}` : "No text found in that box.");
+}
+
+function enableCellBox(figure, image) {
+  const side = image === photoLeft ? "left" : "right";
+  figure.addEventListener("pointerdown", (event) => {
+    if (!canEditCellBox(side) || event.target.closest("label, button, input, figcaption")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const point = photoPoint(event, image);
+    const vertex = event.target.dataset?.vertex;
+    boxDrag = vertex != null
+      ? { mode: "vertex", index: Number(vertex) }
+      : { mode: "draw", start: point };
+    if (boxDrag.mode === "draw") state.ocrPoints = rectPoints(point, point);
+    figure.setPointerCapture(event.pointerId);
+    renderPhotoMarks();
+  });
+  figure.addEventListener("pointermove", (event) => {
+    if (!boxDrag || !state.ocrPoints || !canEditCellBox(side)) return;
+    const point = photoPoint(event, image);
+    if (boxDrag.mode === "vertex") state.ocrPoints[boxDrag.index] = point;
+    else state.ocrPoints = rectPoints(boxDrag.start, point);
+    renderPhotoMarks();
+  });
+  figure.addEventListener("pointerup", () => {
+    if (!boxDrag) return;
+    const shouldRead = canEditCellBox(side);
+    boxDrag = null;
+    if (shouldRead) readSelectedCell();
+  });
+}
+
+enableCellBox(photoLeft.closest("figure"), photoLeft);
+enableCellBox(photoRight.closest("figure"), photoRight);
 
 document.querySelector("#exportBtn").addEventListener("click", downloadCsv);
 document.querySelector("#exportPreviewBtn").addEventListener("click", downloadCsv);
@@ -978,6 +1146,7 @@ function enablePhotoPan(figure) {
     event.preventDefault();
   });
   figure.addEventListener("pointerdown", (event) => {
+    if (state.selectedCell) return;
     if (event.target.closest("label, button, input, figcaption")) return;
     if (!figure.querySelector("img")?.getAttribute("src")) return;
     event.preventDefault();

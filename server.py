@@ -81,13 +81,8 @@ class Handler(SimpleHTTPRequestHandler):
                 side = payload.get("side")
                 if side not in {"left", "right"}:
                     raise ValueError("OCR side must be left or right.")
-                result = ocr_drawn_region(
-                    side,
-                    float(payload["x0"]),
-                    float(payload["y0"]),
-                    float(payload["x1"]),
-                    float(payload["y1"]),
-                )
+                points = payload.get("points") or []
+                result = ocr_drawn_region(side, points, str(payload.get("field") or ""))
                 self._json(result)
             except Exception as error:
                 self._json({"error": str(error)}, 400)
