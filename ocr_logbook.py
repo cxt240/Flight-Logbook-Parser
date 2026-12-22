@@ -25,10 +25,6 @@ REC_MODELS = [
 
 DATE_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})$")
 MODEL_IDENT_RE = re.compile(r"^([A-Z]{1,3}\d{2,4}[A-Z]?)([A-Z0-9]{4,6})?$")
-PAGE_SIDES = {"left", "right"}
-PAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
-ROUTE_STOPWORDS = {"VIA", "AND", "THE", "TO", "FROM", "RTE", "ROUTE", "THEN"}
-AIRPORT_TOKEN_RE = re.compile(r"[A-Z0-9]{2,5}")
 
 _ENGINE = None
 _PROGRESS_LOCK = threading.Lock()
@@ -68,72 +64,27 @@ def engine() -> RapidOCR:
     return _ENGINE
 
 
-def named_page(side: str) -> Path | None:
-    if side not in PAGE_SIDES:
-        return None
-    for ext in (".jpg", ".jpeg", ".png", ".webp"):
-        path = PAGES_DIR / f"{side}{ext}"
+def page_image(side: str) -> Path | None:
+    for suffix in (".jpg", ".jpeg", ".png"):
+        path = PAGES_DIR / f"{side}{suffix}"
         if path.exists():
             return path
     return None
 
 
-def page_image_url(path: Path) -> str:
-    return f"pages/{path.name}?v={int(path.stat().st_mtime)}"
-
-
-def uploaded_pages() -> dict:
-    pages = {"left": "", "right": "", "pages": []}
-    for side in ("left", "right"):
-        path = named_page(side)
-        if path:
-            pages[side] = page_image_url(path)
-            pages["pages"].append(pages[side])
-    return pages
-
-
-def detect_image_ext(data: bytes, content_type: str = "") -> str:
-    if data.startswith(b"\xff\xd8\xff"):
-        return ".jpg"
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return ".png"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return ".webp"
-    lowered = (content_type or "").split(";")[0].strip().lower()
-    mapping = {
-        "image/jpeg": ".jpg",
-        "image/jpg": ".jpg",
-        "image/png": ".png",
-        "image/webp": ".webp",
-    }
-    if lowered in mapping:
-        return mapping[lowered]
-    raise ValueError("Upload a JPEG, PNG, or WebP photo.")
-
-
-def save_page_image(side: str, data: bytes, content_type: str = "") -> Path:
-    if side not in PAGE_SIDES:
-        raise ValueError("Photo side must be left or right.")
-    if not data:
-        raise ValueError("The uploaded photo was empty.")
-    if len(data) > 25 * 1024 * 1024:
-        raise ValueError("Each photo must be 25 MB or smaller.")
-    ext = detect_image_ext(data, content_type)
-    PAGES_DIR.mkdir(exist_ok=True)
-    for old in PAGES_DIR.glob(f"{side}.*"):
-        if old.suffix.lower() in PAGE_EXTS:
-            old.unlink()
-    path = PAGES_DIR / f"{side}{ext}"
-    path.write_bytes(data)
-    return path
-
-
 def list_page_images() -> list[Path]:
-    left = named_page("left")
-    right = named_page("right")
+    left = page_image("left")
+    right = page_image("right")
     if left and right:
         return [left, right]
-    raise FileNotFoundError("Upload a left-page photo and a right-page photo.")
+    images = [
+        path
+        for path in sorted(PAGES_DIR.iterdir())
+        if path.suffix.lower() in {".jpg", ".jpeg", ".png"}
+    ]
+    if len(images) < 2:
+        raise FileNotFoundError("Upload a left-page photo and a right-page photo.")
+    return images[:2]
 
 
 def ocr_image(image) -> list[dict]:
@@ -152,6 +103,294 @@ def ocr_image(image) -> list[dict]:
             }
         )
     return [box for box in boxes if box["text"]]
+
+
+def _order_quad(points: list[list[float]]) -> list[list[float]]:
+    pts = sorted(points, key=lambda point: (point[1], point[0]))
+    top = sorted(pts[:2], key=lambda point: point[0])
+    bottom = sorted(pts[2:], key=lambda point: point[0])
+    return [top[0], top[1], bottom[1], bottom[0]]
+
+
+def _expand_quad(points: list[list[float]], pad: float = 0.012) -> list[list[float]]:
+    cx = sum(point[0] for point in points) / len(points)
+    cy = sum(point[1] for point in points) / len(points)
+    expanded = []
+    for x, y in points:
+        expanded.append([
+            min(1.0, max(0.0, x + (pad if x >= cx else -pad))),
+            min(1.0, max(0.0, y + (pad if y >= cy else -pad))),
+        ])
+    if pad < 0 and (expanded[2][1] <= expanded[0][1] or expanded[1][0] <= expanded[0][0]):
+        return points
+    return expanded
+
+
+def _warp_quad(image, points: list[list[float]]):
+    import numpy as np
+    height, width = image.shape[:2]
+    src = np.array([[point[0] * width, point[1] * height] for point in _order_quad(points)], dtype="float32")
+    box_w = int(max(np.linalg.norm(src[1] - src[0]), np.linalg.norm(src[2] - src[3]), 8))
+    box_h = int(max(np.linalg.norm(src[3] - src[0]), np.linalg.norm(src[2] - src[1]), 8))
+    dst = np.array([[0, 0], [box_w - 1, 0], [box_w - 1, box_h - 1], [0, box_h - 1]], dtype="float32")
+    matrix = cv2.getPerspectiveTransform(src, dst)
+    return cv2.warpPerspective(image, matrix, (box_w, box_h))
+
+
+def _ocr_padded(crop, scale: float, clahe: bool, detect: bool) -> tuple[str, float]:
+    image = crop
+    if clahe:
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(gray)
+        image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    big = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(big, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    result, _ = engine()(padded, use_det=detect, use_cls=False, use_rec=True)
+    if not result:
+        return "", 0.0
+    if detect:
+        ordered = sorted(result, key=lambda item: (round(min(point[1] for point in item[0]) / 18), min(point[0] for point in item[0])))
+        text = " ".join(str(item[1]).strip() for item in ordered if str(item[1]).strip())
+        score = sum(float(item[2]) for item in ordered) / len(ordered)
+        return text, score
+    return str(result[0][0]).strip(), float(result[0][1])
+
+
+def _field_score(text: str, field: str) -> tuple[int, int]:
+    cleaned = _clean_region_text(text, field)
+    if field == "date":
+        return (2 if re.fullmatch(r"\d{2}-\d{2}", cleaned) else 0, len(cleaned))
+    if field in {"from", "to"}:
+        return (2 if re.fullmatch(r"[A-Z0-9]{3,4}", cleaned) else 0, len(cleaned))
+    if field in {"total", "dual", "pic", "night", "solo", "xc"}:
+        separate = len(re.findall(r"\d+", text)) >= 2
+        return (3 if separate and re.fullmatch(r"\d\.\d", cleaned) else 2 if re.fullmatch(r"\d\.\d", cleaned) else 0, len(cleaned))
+    if field == "landings":
+        return (2 if re.fullmatch(r"\d{1,2}", cleaned) else 0, len(cleaned))
+    if field == "aircraftId":
+        return (2 if re.fullmatch(r"N\d{4,5}", cleaned) else 0, len(cleaned))
+    if field == "remarks":
+        return (1 if cleaned else 0, len(cleaned))
+    return (1 if cleaned else 0, len(cleaned))
+
+
+def _read_crop(crop, field: str = "") -> tuple[str, float]:
+    if crop.size == 0:
+        return "", 0.0
+    candidates = [
+        _ocr_padded(crop, 3.5, False, True),
+        _ocr_padded(crop, 4.0, False, True),
+        _ocr_padded(crop, 5.0, True, True),
+        _ocr_padded(crop, 4.0, True, False),
+        _ocr_padded(crop, 3.5, False, False),
+    ]
+    if field == "remarks":
+        best = max(candidates, key=lambda item: (item[1], len(item[0])))
+    else:
+        best = max(candidates, key=lambda item: (*_field_score(item[0], field), item[1], len(item[0])))
+    return best
+
+
+def _clean_region_text(text: str, field: str) -> str:
+    raw = " ".join(text.split())
+    if field in {"total", "dual", "pic", "night", "solo", "xc"}:
+        parts = re.findall(r"\d+", raw)
+        if len(parts) >= 2:
+            return f"{int(parts[0])}.{parts[1][0]}"
+        if len(parts) == 1 and len(parts[0]) == 2 and "." not in raw:
+            return f"{parts[0][0]}.{parts[0][1]}"
+        if parts:
+            return raw.replace(" ", "")
+    if field == "landings":
+        digits = _hour_half_digits(raw)
+        return digits or raw
+    if field in {"from", "to", "route"}:
+        return re.sub(r"[^A-Za-z0-9 ]", "", raw).upper()
+    if field == "aircraftId":
+        runs = re.findall(r"\d{4,5}", raw)
+        if runs:
+            return f"N{runs[-1]}"
+        digits = re.sub(r"\D", "", raw)
+        return f"N{digits}" if digits else raw
+    if field == "date":
+        return _normalize_date_reading(raw) or raw
+    return raw
+
+
+def _normalize_hours_reading(text: str) -> str:
+    raw = " ".join(text.split())
+    if re.fullmatch(r"\d{1,2}\.\d", raw):
+        whole, tenth = raw.split(".")
+        return f"{int(whole)}.{tenth}"
+    if re.fullmatch(r"\.\d", raw):
+        return f"0.{raw[1]}"
+    if re.fullmatch(r"\d{1,2}", raw):
+        if len(raw) == 2:
+            return f"{raw[0]}.{raw[1]}"
+        return f"{int(raw)}.0"
+    parts = re.findall(r"\d+", raw)
+    if len(parts) >= 2:
+        return f"{int(parts[0])}.{parts[1][0]}"
+    if len(parts) == 1:
+        return _normalize_hours_reading(parts[0])
+    return ""
+
+
+def _normalize_date_reading(text: str) -> str:
+    mapped = (
+        text.upper()
+        .replace("O", "0")
+        .replace("I", "1")
+        .replace("L", "1")
+        .replace("|", "1")
+        .replace("S", "5")
+        .replace("B", "8")
+    )
+    return parse_date(mapped) or parse_date(mapped.replace(" ", "/")) or parse_date(mapped.replace(".", "/"))
+
+
+def _hour_half_digits(text: str) -> str:
+    mapped = text.upper().replace("O", "0").replace("U", "1").replace("I", "1").replace("L", "1").replace("|", "1")
+    return re.sub(r"\D", "", mapped)
+
+
+def _read_hour_half(crop) -> tuple[str, float]:
+    text, score = _ocr_padded(crop, 5.0, False, False)
+    digits = _hour_half_digits(text)
+    if len(digits) == 1 and score >= 0.7:
+        return digits, score
+    text, score = _read_crop(crop, "landings")
+    digits = _hour_half_digits(text)
+    if digits:
+        return digits, score
+    text, score = _ocr_padded(crop, 6.0, True, False)
+    digits = _hour_half_digits(text)
+    if digits:
+        return digits, score
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    inset = max(4, crop.shape[1] // 8)
+    inner = gray[:, inset:max(inset + 1, crop.shape[1] - inset)]
+    ink = inner < 150
+    cols = [index for index, value in enumerate(ink.mean(axis=0)) if value > 0.12]
+    if cols and cols[-1] - cols[0] <= 16 and ink.mean() > 0.01:
+        return "1", 0.4
+    return "", score
+
+
+def _ocr_region_lines(crop, crop_x0: int, crop_y0: int, width: int, height: int) -> list[dict]:
+    if crop.size == 0:
+        return []
+    scale = 3.5
+    big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(big, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    result, _ = engine()(padded, use_det=True, use_cls=False, use_rec=True)
+    lines = []
+    for item in result or []:
+        xs = [(point[0] - 24) / scale + crop_x0 for point in item[0]]
+        ys = [(point[1] - 24) / scale + crop_y0 for point in item[0]]
+        text = str(item[1]).strip()
+        if not text:
+            continue
+        lines.append({
+            "text": text,
+            "score": float(item[2]),
+            "x": (min(xs) + max(xs)) / 2 / width,
+            "y": (min(ys) + max(ys)) / 2 / height,
+            "x0": min(xs) / width,
+            "y0": min(ys) / height,
+            "x1": max(xs) / width,
+            "y1": max(ys) / height,
+        })
+    lines.sort(key=lambda line: (line["y"], line["x"]))
+    return lines
+
+
+def ocr_drawn_region(side: str, points: list[list[float]], field: str = "", lines: bool = False) -> dict:
+    path = page_image(side)
+    if path is None:
+        raise FileNotFoundError(f"Upload the {side} page photo first.")
+    if len(points) < 4:
+        raise ValueError("Draw a box with four corners.")
+    image = read_image(path)
+    height, width = image.shape[:2]
+    hour_field = field in {"total", "dual", "pic", "night", "solo", "xc"}
+    if hour_field:
+        ordered = _order_quad(points[:4])
+        ordered = [
+            [min(1.0, max(0.0, point[0] + (-0.008 if index in (0, 3) else 0.008))),
+             min(1.0, max(0.0, point[1] + (-0.002 if index in (0, 1) else 0.002)))]
+            for index, point in enumerate(ordered)
+        ]
+    else:
+        pad_frac = -0.004 if field == "remarks" else 0.006
+        ordered = _order_quad(_expand_quad(points[:4], pad=pad_frac))
+    xs = [point[0] * width for point in ordered]
+    ys = [point[1] * height for point in ordered]
+    pad = 2 if hour_field else 8
+    crop_y0 = max(0, int(min(ys)) - pad)
+    crop_x0 = max(0, int(min(xs)) - pad)
+    crop = image[crop_y0:min(height, int(max(ys)) + pad), crop_x0:min(width, int(max(xs)) + pad)]
+    if lines:
+        found = _ocr_region_lines(crop, crop_x0, crop_y0, width, height)
+        return {"text": " ".join(line["text"] for line in found), "lines": found, "side": side, "field": field}
+    if hour_field and crop.size:
+        trim = max(1, crop.shape[0] // 10)
+        crop = crop[trim:crop.shape[0] - trim, :]
+    if field in {"total", "dual", "pic", "night", "solo", "xc"} and crop.size:
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        darkness = (gray < 140).mean(axis=0)
+        mid = len(darkness) // 2
+        window = darkness[max(0, mid - 18):min(len(darkness), mid + 18)]
+        split = max(0, mid - 18) + int(window.argmax()) if len(window) else mid
+        left_text, left_score = _read_hour_half(crop[:, :max(8, split - 2)])
+        right_text, right_score = _read_hour_half(crop[:, min(crop.shape[1] - 8, split + 2):])
+        if len(left_text) > 1:
+            left_text = left_text[-1]
+        if len(right_text) > 1:
+            right_text = right_text[-1]
+        text = hours_from_pair(left_text, right_text)
+        raw = f"{left_text} | {right_text}"
+        if field in {"total", "dual"}:
+            parsed = _normalize_hours_reading(text)
+            if parsed:
+                return {"text": parsed, "raw": raw, "score": (left_score + right_score) / 2, "side": side, "format": "0.0"}
+            return {
+                "text": "",
+                "raw": raw,
+                "score": (left_score + right_score) / 2,
+                "side": side,
+                "format": "0.0",
+                "suggestion": "Use hours with one decimal, for example 0.6.",
+            }
+        if text:
+            return {"text": text, "raw": raw, "score": (left_score + right_score) / 2, "side": side}
+    text, score = _read_crop(crop, field)
+    cleaned = _clean_region_text(text, field)
+    if field in {"total", "dual"}:
+        parsed = _normalize_hours_reading(cleaned) or _normalize_hours_reading(text)
+        if parsed:
+            return {"text": parsed, "raw": text, "score": score, "side": side, "format": "0.0"}
+        return {
+            "text": "",
+            "raw": text,
+            "score": score,
+            "side": side,
+            "format": "0.0",
+            "suggestion": "Use hours with one decimal, for example 0.6.",
+        }
+    if field == "date":
+        parsed = _normalize_date_reading(cleaned) or _normalize_date_reading(text)
+        if parsed:
+            return {"text": parsed, "raw": text, "score": score, "side": side, "format": "MM-DD"}
+        return {
+            "text": "",
+            "raw": text,
+            "score": score,
+            "side": side,
+            "format": "MM-DD",
+            "suggestion": "Use MM-DD, for example 04-02.",
+        }
+    return {"text": cleaned, "raw": text, "score": score, "side": side}
 
 
 def read_image(path: Path):
@@ -198,6 +437,222 @@ def ocr_cell_contrast(image, x0: int, x1: int, y0: int, y1: int, scale: float = 
     text = " ".join(str(item[1]).strip() for item in result if str(item[1]).strip())
     score = sum(float(item[2]) for item in result) / len(result)
     return text, score
+
+
+def _peaks(projection, min_gap: int, threshold: float) -> list[int]:
+    found: list[int] = []
+    for index in range(2, len(projection) - 2):
+        if projection[index] >= threshold and projection[index] >= projection[index - 1] and projection[index] >= projection[index + 1]:
+            if not found or index - found[-1] > min_gap:
+                found.append(index)
+            elif projection[index] > projection[found[-1]]:
+                found[-1] = index
+    return found
+
+
+def _horizontal_rules(gray, x: int, y0: int, y1: int, half: int = 10, frac: float = 0.32) -> list[int]:
+    height, width = gray.shape[:2]
+    xa, xb = max(0, x - half), min(width, x + half)
+    y0, y1 = max(0, y0), min(height, y1)
+    strip = gray[y0:y1, xa:xb]
+    if strip.size == 0:
+        return []
+    binary = cv2.adaptiveThreshold(strip, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 21, 6)
+    projection = (binary > 0).sum(axis=1)
+    return [peak + y0 for peak in _peaks(projection, 28, max(4, strip.shape[1] * frac))]
+
+
+def _route_columns(gray) -> list[int]:
+    height, width = gray.shape[:2]
+    x0, x1 = int(width * 0.25), int(width * 0.48)
+    y0, y1 = int(height * 0.18), int(height * 0.80)
+    crop = gray[y0:y1, x0:x1]
+    if crop.size == 0:
+        return []
+    binary = cv2.adaptiveThreshold(crop, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 25))
+    vertical = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
+    projection = (vertical > 0).sum(axis=0)
+    lines = [peak + x0 for peak in _peaks(projection, 16, max(8, crop.shape[0] * 0.35))]
+    if len(lines) < 3:
+        return []
+    best = None
+    best_score = None
+    for index in range(len(lines) - 2):
+        left, mid, right = lines[index : index + 3]
+        gap_a, gap_b = mid - left, right - mid
+        if gap_a < width * 0.03 or gap_b < width * 0.03:
+            continue
+        score = abs(gap_a - gap_b)
+        if best_score is None or score < best_score:
+            best = [left, mid, right]
+            best_score = score
+    return best or lines[:3]
+
+
+def _nearest_rule(lines: list[int], target: int, limit: int = 36) -> int:
+    best = target
+    best_delta = limit
+    for line in lines:
+        delta = abs(line - target)
+        if delta < best_delta:
+            best = line
+            best_delta = delta
+    return best
+
+
+def _norm_poly(points: list[tuple[int, int]], width: int, height: int) -> list[list[float]]:
+    return [[round(x / width, 5), round(y / height, 5)] for x, y in points]
+
+
+def _vertical_rules(gray, x0: int, x1: int, y0: int, y1: int, frac: float = 0.18) -> list[int]:
+    height, width = gray.shape[:2]
+    x0, x1 = max(0, x0), min(width, x1)
+    y0, y1 = max(0, y0), min(height, y1)
+    crop = gray[y0:y1, x0:x1]
+    if crop.size == 0:
+        return []
+    binary = cv2.adaptiveThreshold(crop, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 25))
+    vertical = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
+    projection = (vertical > 0).sum(axis=0)
+    return [peak + x0 for peak in _peaks(projection, 14, max(8, crop.shape[0] * frac))]
+
+
+def _snap_column(lines: list[int], expected: float, limit: float) -> int:
+    best = int(expected)
+    best_delta = limit
+    for line in lines:
+        delta = abs(line - expected)
+        if delta < best_delta:
+            best = line
+            best_delta = delta
+    return best
+
+
+def _column_edges(gray, fractions: list[float], x0f: float, x1f: float) -> list[int]:
+    height, width = gray.shape[:2]
+    lines = _vertical_rules(gray, int(width * x0f), int(width * x1f), int(height * 0.18), int(height * 0.80))
+    return [_snap_column(lines, width * fraction, width * 0.03) for fraction in fractions]
+
+
+def _flight_edges(lines: list[int], height: int) -> list[int]:
+    edges: list[int] = []
+    for line in lines:
+        if line <= height * 0.18:
+            continue
+        if not edges:
+            edges.append(line)
+            continue
+        gap = line - edges[-1]
+        if gap < 70:
+            continue
+        edges.append(line)
+        if len(edges) == 11:
+            break
+    return edges if len(edges) == 11 else []
+
+
+def _row_edges(gray, columns: list[int], guide_x: int) -> dict[int, list[int]]:
+    height = gray.shape[0]
+    y0, y1 = int(height * 0.12), int(height * 0.88)
+    guide = _horizontal_rules(gray, guide_x, y0, y1, frac=0.28)
+    mid_edges = _flight_edges(guide, height)
+    if not mid_edges:
+        return {}
+    edges = {}
+    for column in columns:
+        found = _horizontal_rules(gray, column, y0, y1, frac=0.22)
+        edges[column] = [_nearest_rule(found, line) for line in mid_edges]
+    edges[guide_x] = mid_edges
+    return edges
+
+
+def _cell_poly(edges: dict[int, list[int]], x_left: int, x_right: int, index: int, width: int, height: int) -> list[list[float]]:
+    return _norm_poly(
+        [
+            (x_left, edges[x_left][index]),
+            (x_right, edges[x_right][index]),
+            (x_right, edges[x_right][index + 1]),
+            (x_left, edges[x_left][index + 1]),
+        ],
+        width,
+        height,
+    )
+
+
+def left_layout(image) -> dict:
+    height, width = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    columns = _column_edges(
+        gray,
+        [0.128, 0.171, 0.219, 0.289, 0.3515, 0.413, 0.477, 0.873, 0.894, 0.957],
+        0.10,
+        0.98,
+    )
+    route = _route_columns(gray)
+    if len(route) == 3:
+        columns[3], columns[4], columns[5] = route
+    edges = _row_edges(gray, columns, columns[4])
+    if not edges:
+        return {"width": width, "height": height, "rows": []}
+    fields = {
+        "date": (columns[0], columns[1]),
+        "aircraftId": (columns[1], columns[3]),
+        "from": (columns[3], columns[4]),
+        "to": (columns[4], columns[5]),
+        "total": (columns[5], columns[6]),
+        "landings": (columns[7], columns[8]),
+    }
+    rows = []
+    for index in range(10):
+        rows.append({field: _cell_poly(edges, left, right, index, width, height) for field, (left, right) in fields.items()})
+    return {"width": width, "height": height, "rows": rows}
+
+
+def right_layout(image) -> dict:
+    height, width = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    columns = _column_edges(
+        gray,
+        [0.040, 0.0845, 0.148, 0.234, 0.280, 0.342, 0.403, 0.464, 0.523, 0.893],
+        0.02,
+        0.95,
+    )
+    edges = _row_edges(gray, columns, columns[5])
+    if not edges:
+        return {"width": width, "height": height, "rows": []}
+    fields = {
+        "landings": (columns[1], columns[2]),
+        "dual": (columns[3], columns[4]),
+        "xc": (columns[4], columns[5]),
+        "night": (columns[5], columns[6]),
+        "solo": (columns[6], columns[7]),
+        "pic": (columns[7], columns[8]),
+        "remarks": (columns[8], columns[9]),
+    }
+    rows = []
+    for index in range(10):
+        rows.append({field: _cell_poly(edges, left, right, index, width, height) for field, (left, right) in fields.items()})
+    return {"width": width, "height": height, "rows": rows}
+
+
+def airport_layout(image) -> dict:
+    return left_layout(image)
+
+
+def page_layout() -> dict:
+    left = page_image("left")
+    right = page_image("right")
+    layout = {
+        "left": {"width": 0, "height": 0, "rows": []},
+        "right": {"width": 0, "height": 0, "rows": []},
+    }
+    if left is not None:
+        layout["left"] = left_layout(read_image(left))
+    if right is not None:
+        layout["right"] = right_layout(read_image(right))
+    return layout
 
 
 def row_lines(image, x0: int, x1: int, y0: int, y1: int, frac: float = 0.22) -> list[int]:
@@ -454,67 +909,20 @@ def best_landing(*texts: str) -> str:
 
 
 def airport_code(text: str) -> str:
-    codes = airport_codes(text)
-    return codes[0] if codes else re.sub(r"[^A-Z]", "", (text or "").upper())[:4]
-
-
-def expand_airport_token(token: str) -> list[str]:
-    if token.isalpha() and len(token) > 4 and len(token) % 4 == 0:
-        return [token[index:index + 4] for index in range(0, len(token), 4)]
-    if token.isalpha() and len(token) > 4:
-        return [token[:4]]
-    return [token]
+    return re.sub(r"[^A-Z]", "", text.upper())[:4]
 
 
 def airport_codes(text: str) -> list[str]:
-    codes = []
-    for raw in AIRPORT_TOKEN_RE.findall((text or "").upper()):
-        if raw in ROUTE_STOPWORDS or not re.search(r"[A-Z]", raw):
-            continue
-        for token in expand_airport_token(raw):
-            if token in ROUTE_STOPWORDS or not re.search(r"[A-Z]", token):
-                continue
-            if 2 <= len(token) <= 5:
-                codes.append(token)
-    return codes
+    return re.findall(r"[A-Z]{3,4}", text.upper())
 
 
-def split_route(from_text: str, to_text: str, route_text: str = "") -> tuple[str, str, str]:
-    start = airport_codes(from_text)
-    end = airport_codes(to_text)
-    via = airport_codes(route_text)
-    if len(start) > 1 and not via and len(end) <= 1:
-        via = start[1:]
-        start = start[:1]
-        if end and via and via[-1] == end[0]:
-            via = via[:-1]
-        elif not end and via:
-            end = [via[-1]]
-            via = via[:-1]
-    if len(end) > 1 and not via:
-        if not start:
-            start = [end[0]]
-            via = end[1:-1]
-            end = end[-1:]
-        else:
-            via = end[:-1]
-            end = end[-1:]
-    from_code = start[0] if start else ""
-    to_code = end[-1] if end else ""
-    middle = [code for code in via if code != from_code and code != to_code]
-    route = " ".join(middle)
-    return from_code, to_code, route
-
-
-def route_is_valid(text: str) -> bool:
-    value = (text or "").strip()
-    if not value:
-        return True
-    tokens = [part for part in re.split(r"[^A-Z0-9]+", value.upper()) if part]
-    return bool(tokens) and all(
-        token not in ROUTE_STOPWORDS and re.search(r"[A-Z]", token) and 2 <= len(token) <= 5
-        for token in tokens
-    )
+def split_route(from_text: str, to_text: str) -> tuple[str, str, str]:
+    from_codes = airport_codes(from_text)
+    to_codes = airport_codes(to_text)
+    route = from_codes[1:] + (to_codes[:-1] if len(to_codes) > 1 else [])
+    from_code = from_codes[0] if from_codes else airport_code(from_text)
+    to_code = to_codes[-1] if to_codes else airport_code(to_text)
+    return from_code, " ".join(route), to_code
 
 
 def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, list[str]]:
@@ -567,7 +975,7 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
 
         date, raw_date = best_date(date_hits)
         model, ident = split_model_ident(row_text(sorted(ident_hits, key=lambda box: box["x"])))
-        from_code, to_code, route = split_route(row_text(from_hits), row_text(to_hits))
+        from_code, route, to_code = split_route(row_text(from_hits), row_text(to_hits))
         duration = hours_for_row(boxes, flights, index, duration_x - 30, duration_x + 90)
         sel = hours_for_row(boxes, flights, index, sel_x - 20, sel_x + 110)
         total = choose_hours(duration, sel)
@@ -582,8 +990,6 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
             flags.append("from")
         if len(to_code) < 3:
             flags.append("to")
-        if route and not route_is_valid(route):
-            flags.append("route")
         if not re.fullmatch(r"\d{1,2}\.\d", total or ""):
             flags.append("total")
         if date and raw_date and len(re.sub(r"\D", "", raw_date)) < 3:
@@ -598,7 +1004,6 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
                     raw_date or date,
                     row_text(sorted(ident_hits, key=lambda box: box["x"])),
                     from_code,
-                    route,
                     to_code,
                     total,
                     landings,
@@ -612,8 +1017,8 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
                 "model": model,
                 "aircraftId": ident,
                 "from": from_code,
-                "to": to_code,
                 "route": route,
+                "to": to_code,
                 "total": total,
                 "leftLandings": landings,
                 "flags": flags,
@@ -785,7 +1190,6 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
         ident_text, _ = ocr_cell(image, ident_x - 70, ident_x + 120, text_band[0], text_band[1])
         from_text, _ = ocr_cell(image, from_x - 80, from_x + 80, text_band[0], text_band[1])
         to_text, _ = ocr_cell(image, to_x - 80, to_x + 80, text_band[0], text_band[1])
-        via_text, _ = ocr_cell(image, from_x + 40, to_x - 20, text_band[0], text_band[1])
         duration = cell_hours(image, hour_band, duration_x - 30, duration_x + 90)
         sel = cell_hours(image, hour_band, sel_x - 20, sel_x + 105)
         landing_text, _ = ocr_cell(image, landing_x - 55, landing_x + 55, y0 + 1, y1 - 1)
@@ -796,7 +1200,8 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
         model, ident = split_model_ident(f"{model_text} {ident_text}")
         if not ident:
             ident = re.sub(r"\D", "", ident_text)[-5:]
-        from_code, to_code, route = split_route(from_text, to_text, via_text)
+        from_code = airport_code(from_text)
+        to_code = airport_code(to_text)
         total = choose_hours(duration, sel)
         landings = digit_reading(landing_text)
         flags = []
@@ -808,13 +1213,11 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
             flags.append("from")
         if len(to_code) < 3:
             flags.append("to")
-        if route and not route_is_valid(route):
-            flags.append("route")
         if not re.fullmatch(r"\d{1,2}\.\d", total or ""):
             flags.append("total")
         if not landings:
             flags.append("landings")
-        raw.append(" | ".join(part for part in [date_text, model_text, ident_text, from_text, via_text, to_text, duration, sel, landing_text] if part))
+        raw.append(" | ".join(part for part in [date_text, model_text, ident_text, from_text, to_text, duration, sel, landing_text] if part))
         flights.append(
             {
                 "y": (y0 + y1) / 2,
@@ -822,8 +1225,8 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
                 "model": model,
                 "aircraftId": ident,
                 "from": from_code,
-                "to": to_code,
                 "route": route,
+                "to": to_code,
                 "total": total,
                 "leftLandings": landings,
                 "flags": flags,
@@ -1113,8 +1516,8 @@ def _run_ocr() -> dict:
                 "date": flight.get("date") or "",
                 "aircraftId": ident,
                 "from": flight.get("from") or "",
-                "to": flight.get("to") or "",
                 "route": flight.get("route") or "",
+                "to": flight.get("to") or "",
                 "total": total,
                 "dual": dual,
                 "landings": landings,
@@ -1137,7 +1540,7 @@ def _run_ocr() -> dict:
         "engine": "rapidocr-en-ppocrv5" if model else "rapidocr",
         "module": "ocr_logbook.py",
         "year": year,
-        "pages": [page_image_url(left_path), page_image_url(right_path)],
+        "pages": [left_path.name, right_path.name],
         "pageTotals": {
             "hours": left_totals.get("hours") or "",
             "dual": right_totals.get("dual") or "",
@@ -1146,6 +1549,7 @@ def _run_ocr() -> dict:
         "aircraft": aircraft_from_flights(exported),
         "flights": exported,
         "raw": {"left": left_raw, "right": right_raw},
+        "layout": page_layout(),
     }
     OUTPUT_DIR.mkdir(exist_ok=True)
     DRAFT_PATH.write_text(json.dumps(draft, indent=2), encoding="utf-8")

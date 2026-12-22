@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Logbook review</title>
-  <link rel="stylesheet" href="review.css">
+  <link rel="stylesheet" href="review.css?v=region-ocr">
 </head>
 <body>
   <header class="top">
     <div>
       <h1>Logbook review</h1>
-      <p class="lede">Upload the left and right page photos, run OCR with RapidOCR and the English PP-OCRv5 model in <code>ocr_logbook.py</code>, edit the result, then download the ForeFlight CSV.</p>
+      <p class="lede">Run OCR reads the two page photos with RapidOCR and the English PP-OCRv5 model in <code>ocr_logbook.py</code>. Edit the result, then download the ForeFlight CSV.</p>
     </div>
     <div class="actions">
       <button type="button" id="ocrBtn">Run OCR</button>
@@ -30,34 +30,41 @@
     </div>
   </section>
 
-  <section class="photos" id="photos">
+  <div class="workspace">
+  <aside class="photo-dock">
+    <div class="dock-tools">
+      <button type="button" id="showLeftBtn">Left page</button>
+      <button type="button" id="showRightBtn" class="secondary">Right page</button>
+      <label class="zoom-label">Zoom
+        <input id="photoZoom" type="range" min="100" max="250" value="100">
+      </label>
+    </div>
     <figure>
       <div class="photo-frame">
-        <img id="photoLeft" alt="Left logbook page" hidden>
-        <p class="photo-empty" id="photoLeftEmpty">No left photo yet</p>
+        <img id="photoLeft" alt="Left logbook page" draggable="false">
+        <svg id="photoMarksLeft" class="photo-marks" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"></svg>
       </div>
       <figcaption>
-        <span>Left page</span>
-        <label class="upload-btn">
-          Upload left photo
-          <input id="uploadLeft" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+        Left page
+        <label class="upload-btn">Upload left
+          <input id="uploadLeft" type="file" accept="image/jpeg,image/png">
         </label>
       </figcaption>
     </figure>
-    <figure>
+    <figure id="rightFigure" hidden>
       <div class="photo-frame">
-        <img id="photoRight" alt="Right logbook page" hidden>
-        <p class="photo-empty" id="photoRightEmpty">No right photo yet</p>
+        <img id="photoRight" alt="Right logbook page" draggable="false">
+        <svg id="photoMarksRight" class="photo-marks" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"></svg>
       </div>
       <figcaption>
-        <span>Right page</span>
-        <label class="upload-btn">
-          Upload right photo
-          <input id="uploadRight" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+        Right page
+        <label class="upload-btn">Upload right
+          <input id="uploadRight" type="file" accept="image/jpeg,image/png">
         </label>
       </figcaption>
     </figure>
-  </section>
+  </aside>
+  <div class="review-main">
 
   <section>
     <h2>Raw OCR text</h2>
@@ -68,7 +75,44 @@
   <section class="totals" id="totals"></section>
 
   <section>
+    <h2>Airports identified</h2>
+    <p class="hint">Each code is what OCR read in From, To, or Route. Select a code to highlight the cells it will change, then edit the confirmed code to apply it.</p>
+    <div class="table-wrap">
+      <table id="airportTable">
+        <thead>
+          <tr>
+            <th>OCR read</th>
+            <th>Confirmed code</th>
+            <th>Cells</th>
+            <th>Where</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Aircraft identified</h2>
+    <p class="hint">Each ID is what OCR read on the flight rows. Select an ID to highlight those cells, then edit the confirmed ID to apply it to every matching flight.</p>
+    <div class="table-wrap">
+      <table id="aircraftIdentTable">
+        <thead>
+          <tr>
+            <th>OCR read</th>
+            <th>Confirmed ID</th>
+            <th>Rows</th>
+            <th>Where</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
     <h2>Aircraft</h2>
+    <p class="hint">These rows go to the ForeFlight aircraft table. Changing an aircraft ID here also updates matching flight rows.</p>
     <div class="table-wrap">
       <table id="aircraftTable">
         <thead>
@@ -92,25 +136,26 @@
       <h2>Flights</h2>
       <button type="button" id="addFlightBtn" class="secondary">Add flight</button>
     </div>
-    <p class="hint">Day landings come from the paper column. Export writes that count to Landing Full-Stop Day. Route holds the airport codes between From and To, separated by spaces. Check every OCR cell against the photos, which stay in view while you edit.</p>
+    <p class="hint">Drag the hamburger to reorder a flight. A blue line shows where the row will land. Click the hamburger to insert, delete, or read that row. Click a column header to read that column, or part of it after you adjust the box. Dates use MM-DD, such as 04-02. Total and dual use hours with one decimal, such as 0.6. Click a cell to select it before drawing or adjusting a box on the photo. A redrawn box stays in place when you leave the cell and come back. Remarks use the browser spellchecker. Route holds intermediate airport codes, separated by spaces.</p>
+    <p class="hint" id="cellReadStatus"></p>
     <div class="table-wrap">
       <table id="flightTable">
         <thead>
           <tr>
-            <th>Date</th>
-            <th>Aircraft</th>
-            <th>From</th>
-            <th>Route</th>
-            <th>To</th>
-            <th>Total</th>
-            <th>Dual</th>
-            <th>Day ldg</th>
-            <th>PIC</th>
-            <th>Night</th>
-            <th>Solo</th>
-            <th>XC</th>
-            <th>Remarks</th>
             <th></th>
+            <th data-column="date">Date</th>
+            <th data-column="aircraftId">Aircraft</th>
+            <th data-column="from">From</th>
+            <th data-column="route">Route</th>
+            <th data-column="to">To</th>
+            <th data-column="total">Total</th>
+            <th data-column="dual">Dual</th>
+            <th data-column="landings">Day ldg</th>
+            <th data-column="pic">PIC</th>
+            <th data-column="night">Night</th>
+            <th data-column="solo">Solo</th>
+            <th data-column="xc">XC</th>
+            <th data-column="remarks">Remarks</th>
           </tr>
         </thead>
         <tbody></tbody>
@@ -126,7 +171,9 @@
     <p class="hint">This preview is the ForeFlight file. Export CSV downloads it after your edits.</p>
     <pre id="csvPreview" class="preview"></pre>
   </section>
+  </div>
+  </div>
 
-  <script src="review.js"></script>
+  <script src="review.js?v=region-ocr"></script>
 </body>
 </html>

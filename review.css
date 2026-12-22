@@ -95,17 +95,128 @@ input, textarea {
   width: 100%;
 }
 
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(280px, 36%) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  max-width: 1600px;
+  margin: 0 auto;
+  padding: 0 12px 24px;
+}
+
+.photo-dock {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  background: var(--bg);
+  padding-bottom: 8px;
+}
+
+.photo-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.photo-dock img {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  height: auto;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+.photo-dock figure {
+  overflow: auto;
+  max-height: calc(100vh - 72px);
+}
+
+.photo-dock figure.empty .photo-frame {
+  min-height: 120px;
+  background: #efeae1;
+}
+
+.photo-frame {
+  cursor: grab;
+  touch-action: none;
+}
+
+.photo-dock.cell-box-edit .photo-frame {
+  cursor: crosshair;
+}
+
+.photo-dock figure.dragging .photo-frame {
+  cursor: grabbing;
+}
+
+.photo-marks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.photo-marks .ocr-edit-box {
+  fill: rgba(31, 78, 121, 0.18);
+  stroke: #1f4e79;
+  stroke-width: 0.004;
+}
+
+.photo-marks .ocr-handle {
+  fill: #fffdf8;
+  stroke: #1f4e79;
+  stroke-width: 0.002;
+  pointer-events: auto;
+  cursor: nwse-resize;
+}
+
+.photo-marks polygon {
+  fill: rgba(31, 78, 121, 0.28);
+  stroke: #1f4e79;
+  stroke-width: 0.004;
+}
+
+.dock-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.zoom-label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+}
+
+.upload-btn {
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.upload-btn input { display: none; }
+
+.review-main section,
+.review-main .totals {
+  max-width: none;
+  padding-left: 0;
+  padding-right: 0;
+}
+
 .photos {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
-  position: sticky;
-  top: 0;
-  z-index: 6;
-  background: var(--bg);
-  padding-top: 8px;
-  padding-bottom: 10px;
-  box-shadow: 0 8px 16px rgba(29, 36, 48, 0.06);
 }
 
 figure {
@@ -116,50 +227,8 @@ figure {
   overflow: hidden;
 }
 
-.photo-frame {
-  min-height: 96px;
-  background: #ece7de;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-img { display: block; width: 100%; height: auto; }
-img[hidden], .photo-empty[hidden] { display: none; }
-.photos img {
-  max-height: 32vh;
-  object-fit: contain;
-  background: #ece7de;
-}
-
-.photo-empty {
-  margin: 0;
-  padding: 28px 12px;
-  color: var(--muted);
-}
-
-figcaption {
-  padding: 8px 10px;
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.upload-btn {
-  display: inline-block;
-  background: var(--accent);
-  color: white;
-  padding: 6px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.upload-btn input {
-  display: none;
-}
+img { display: block; width: 100%; height: auto; transform-origin: top left; }
+figcaption { padding: 8px 10px; }
 
 .totals {
   display: flex;
@@ -186,17 +255,65 @@ figcaption {
   border-radius: 8px;
 }
 
-table { border-collapse: collapse; width: 100%; min-width: 1400px; }
+table { border-collapse: collapse; width: 100%; min-width: 1280px; }
 th, td { border-bottom: 1px solid var(--line); padding: 6px; text-align: left; vertical-align: top; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; }
+#flightTable th[data-column] { cursor: pointer; }
+#flightTable th.column-hit { background: #d7e8f8; color: var(--accent); }
 td.flag { background: var(--flag); }
+td.airport-hit, td.cell-hit { background: #d7e8f8; outline: 2px solid #1f4e79; outline-offset: -2px; }
+#airportTable, #aircraftIdentTable, #aircraftTable { min-width: 0; }
+#airportTable tr.selected, #aircraftIdentTable tr.selected { background: #d7e8f8; }
+#airportTable .airport-places, #aircraftIdentTable .airport-places { font-size: 13px; }
+#airportTable .airport-places button, #aircraftIdentTable .airport-places button { margin: 0 6px 4px 0; }
+button.linkish {
+  background: none;
+  color: var(--accent);
+  padding: 0;
+  font-weight: 700;
+}
 td input { min-width: 88px; }
 td.narrow input { width: 72px; min-width: 72px; }
 td.date input { width: 132px; min-width: 132px; }
-td.route input { min-width: 220px; width: 220px; }
 #flightTable td:nth-child(2) input { min-width: 96px; }
 td.remarks textarea { min-width: 220px; min-height: 42px; resize: vertical; }
-td.invalid { background: #f8d7da; }
+.row-tools { width: 36px; }
+.row-menu-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: #e7eef5;
+  color: var(--accent);
+  font-size: 16px;
+  line-height: 1;
+  cursor: grab;
+}
+.row-menu-btn:active { cursor: grabbing; }
+.row-menu {
+  position: fixed;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  min-width: 148px;
+  padding: 4px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(29, 36, 48, 0.12);
+}
+.row-menu[hidden] { display: none; }
+.row-menu button {
+  margin: 0;
+  padding: 7px 10px;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+  border-radius: 6px;
+}
+.row-menu button:hover { background: #e7eef5; }
+tr.dragging-row { opacity: 0.55; }
+tr.drop-before td { box-shadow: inset 0 3px 0 #1f4e79; }
+tr.drop-after td { box-shadow: inset 0 -3px 0 #1f4e79; }
 
 .preview {
   background: #1d2430;
@@ -209,8 +326,8 @@ td.invalid { background: #f8d7da; }
   white-space: pre-wrap;
 }
 
-@media (max-width: 800px) {
-  .top, .photos { display: block; }
-  .photos figure { margin-bottom: 12px; }
-  .photos img { max-height: 18vh; }
+@media (max-width: 900px) {
+  .top, .workspace { display: block; }
+  .photo-dock { margin-bottom: 12px; }
+  .photo-dock figure[hidden] { display: none; }
 }

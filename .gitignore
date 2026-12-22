@@ -1,8 +1,9 @@
-# Local logbook photos and the ForeFlight template stay on this machine.
+# Local logbook photos stay on this machine.
 pages/*
 !pages/.gitkeep
 templates/*
 !templates/.gitkeep
+!templates/logbook_template_faa_1.csv
 
 # OCR output and exported review files
 output/
