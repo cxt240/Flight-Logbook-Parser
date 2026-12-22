@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logbook review</title>
+  <link rel="stylesheet" href="review.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Logbook review</h1>
+      <p class="lede">Run OCR reads the two page photos with RapidOCR and the English PP-OCRv5 model in <code>ocr_logbook.py</code>. Edit the result, then download the ForeFlight CSV.</p>
+    </div>
+    <div class="actions">
+      <button type="button" id="ocrBtn">Run OCR</button>
+      <button type="button" id="resetBtn" class="secondary">Reload OCR draft</button>
+      <button type="button" id="exportBtn">Download CSV</button>
+    </div>
+  </header>
+
+  <section class="controls">
+    <label>
+      Year
+      <input id="yearInput" type="number" min="1900" max="2100" value="">
+    </label>
+    <p class="hint" id="ocrStatus">OCR has not run yet.</p>
+  </section>
+
+  <section class="photos">
+    <figure>
+      <img id="photoLeft" alt="Left logbook page">
+      <figcaption>Left page</figcaption>
+    </figure>
+    <figure>
+      <img id="photoRight" alt="Right logbook page">
+      <figcaption>Right page</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Raw OCR text</h2>
+    <p class="hint">This text is the RapidOCR output from <code>ocr_logbook.py</code>. The tables below are parsed from that output. Yellow cells still need a check against the photos.</p>
+    <pre id="ocrRaw" class="preview"></pre>
+  </section>
+
+  <section class="totals" id="totals"></section>
+
+  <section>
+    <h2>Aircraft</h2>
+    <div class="table-wrap">
+      <table id="aircraftTable">
+        <thead>
+          <tr>
+            <th>Aircraft ID</th>
+            <th>Type code</th>
+            <th>Make</th>
+            <th>Model</th>
+            <th>Gear</th>
+            <th>Engine</th>
+            <th>Category/Class</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2>Flights</h2>
+      <button type="button" id="addFlightBtn" class="secondary">Add flight</button>
+    </div>
+    <p class="hint">Day landings come from the paper column. Export writes that count to Landing Full-Stop Day. Check every OCR cell against the photos.</p>
+    <div class="table-wrap">
+      <table id="flightTable">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Aircraft</th>
+            <th>From</th>
+            <th>To</th>
+            <th>Total</th>
+            <th>Dual</th>
+            <th>Day ldg</th>
+            <th>PIC</th>
+            <th>Night</th>
+            <th>Solo</th>
+            <th>XC</th>
+            <th>Remarks</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2>CSV preview</h2>
+      <button type="button" id="exportPreviewBtn">Export CSV</button>
+    </div>
+    <p class="hint">This preview is the ForeFlight file. Export CSV downloads it after your edits.</p>
+    <pre id="csvPreview" class="preview"></pre>
+  </section>
+
+  <script src="review.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Local logbook photos and the ForeFlight template stay on this machine.
+pages/*
+!pages/.gitkeep
+templates/*
+!templates/.gitkeep
+
+# OCR output and exported review files
+output/
+foreflight_logbook_import*.csv
+
+# Python bytecode
+__pycache__/
