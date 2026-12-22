@@ -14,6 +14,9 @@ const totalsEl = document.querySelector("#totals");
 const previewEl = document.querySelector("#csvPreview");
 const yearInput = document.querySelector("#yearInput");
 const statusEl = document.querySelector("#ocrStatus");
+const progressEl = document.querySelector("#ocrProgress");
+const progressBar = document.querySelector("#ocrProgressBar");
+const ocrBtn = document.querySelector("#ocrBtn");
 const rawEl = document.querySelector("#ocrRaw");
 const photoLeft = document.querySelector("#photoLeft");
 const photoRight = document.querySelector("#photoRight");
@@ -181,12 +184,12 @@ function renderAircraft() {
 function renderFlights() {
   flightBody.innerHTML = state.flights.map((flight, index) => `
     <tr>
-      <td class="date"><input data-flight="${index}" data-key="date" value="${flight.date}"></td>
-      <td><input data-flight="${index}" data-key="aircraftId" value="${flight.aircraftId}"></td>
+      <td class="date ${flight.flags?.includes("date") ? "flag" : ""}"><input data-flight="${index}" data-key="date" value="${flight.date}"></td>
+      <td class="${flight.flags?.includes("aircraftId") ? "flag" : ""}"><input data-flight="${index}" data-key="aircraftId" value="${flight.aircraftId}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="from" value="${flight.from}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="to" value="${flight.to}"></td>
-      <td class="narrow"><input data-flight="${index}" data-key="total" value="${flight.total}"></td>
-      <td class="narrow"><input data-flight="${index}" data-key="dual" value="${flight.dual}"></td>
+      <td class="narrow ${flight.flags?.includes("total") ? "flag" : ""}"><input data-flight="${index}" data-key="total" value="${flight.total}"></td>
+      <td class="narrow ${flight.flags?.includes("dual") ? "flag" : ""}"><input data-flight="${index}" data-key="dual" value="${flight.dual}"></td>
       <td class="narrow ${flight.flags?.includes("landings") ? "flag" : ""}"><input data-flight="${index}" data-key="landings" value="${flight.landings}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="pic" value="${flight.pic}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="night" value="${flight.night}"></td>
@@ -217,6 +220,17 @@ function renderPreview() {
     .join("\n");
 }
 
+function renderProgress(progress) {
+  const running = Boolean(progress?.running);
+  progressEl.hidden = !running && !(progress?.percent > 0 && progress?.percent < 100);
+  progressBar.style.width = `${progress?.percent || 0}%`;
+  if (running || progress?.step) {
+    const rows = progress.rowsTotal ? ` ${progress.rowsDone} of ${progress.rowsTotal} rows.` : "";
+    state.status = `${progress.step}${rows} ${progress.percent || 0}%`;
+  }
+  statusEl.textContent = state.status;
+}
+
 function render() {
   statusEl.textContent = state.status;
   renderAircraft();
@@ -236,18 +250,45 @@ function downloadCsv() {
   URL.revokeObjectURL(url);
 }
 
-async function runOcr() {
-  state.status = "Running OCR on the page photos...";
-  render();
-  const response = await fetch("/api/ocr");
-  const draft = await response.json();
-  if (!response.ok || draft.error) {
-    state.status = draft.error || "OCR failed.";
-    render();
-    return;
+async function pollProgress() {
+  while (state.ocrRunning) {
+    try {
+      const response = await fetch("/api/ocr-progress");
+      const progress = await response.json();
+      renderProgress(progress);
+    } catch (error) {
+      state.status = String(error);
+      statusEl.textContent = state.status;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
   }
-  applyDraft(draft);
-  render();
+}
+
+async function runOcr() {
+  state.ocrRunning = true;
+  ocrBtn.disabled = true;
+  state.status = "Running OCR on the page photos...";
+  renderProgress({ running: true, percent: 1, step: state.status, rowsDone: 0, rowsTotal: 0 });
+  const polling = pollProgress();
+  try {
+    const response = await fetch("/api/ocr");
+    const draft = await response.json();
+    state.ocrRunning = false;
+    await polling;
+    if (!response.ok || draft.error) {
+      state.status = draft.error || "OCR failed.";
+      renderProgress({ running: false, percent: 0, step: state.status });
+      render();
+      return;
+    }
+    applyDraft(draft);
+    progressEl.hidden = true;
+    progressBar.style.width = "0";
+    render();
+  } finally {
+    state.ocrRunning = false;
+    ocrBtn.disabled = false;
+  }
 }
 
 document.body.addEventListener("input", (event) => {
@@ -279,7 +320,7 @@ document.body.addEventListener("click", (event) => {
   }
 });
 
-document.querySelector("#ocrBtn").addEventListener("click", () => {
+ocrBtn.addEventListener("click", () => {
   runOcr().catch((error) => {
     state.status = String(error);
     render();

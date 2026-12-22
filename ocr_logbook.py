@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 
 import cv2
@@ -26,6 +27,26 @@ DATE_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})$")
 MODEL_IDENT_RE = re.compile(r"^([A-Z]{1,3}\d{2,4}[A-Z]?)([A-Z0-9]{4,6})?$")
 
 _ENGINE = None
+_PROGRESS_LOCK = threading.Lock()
+_PROGRESS = {"running": False, "percent": 0, "step": "OCR has not run yet.", "rowsDone": 0, "rowsTotal": 0}
+
+
+def set_progress(percent: int, step: str, rows_done: int = 0, rows_total: int = 0, running: bool = True) -> None:
+    with _PROGRESS_LOCK:
+        _PROGRESS.update(
+            {
+                "running": running,
+                "percent": max(0, min(100, int(percent))),
+                "step": step,
+                "rowsDone": rows_done,
+                "rowsTotal": rows_total,
+            }
+        )
+
+
+def get_progress() -> dict:
+    with _PROGRESS_LOCK:
+        return dict(_PROGRESS)
 
 
 def rec_model_path() -> Path | None:
@@ -77,6 +98,101 @@ def read_image(path: Path):
     if image is None:
         raise FileNotFoundError(path)
     return image
+
+
+def ocr_cell(image, x0: int, x1: int, y0: int, y1: int, scale: float = 3.5) -> tuple[str, float]:
+    height, width = image.shape[:2]
+    x0, x1 = max(0, int(x0)), min(width, int(x1))
+    y0, y1 = max(0, int(y0)), min(height, int(y1))
+    crop = image[y0:y1, x0:x1]
+    if crop.size == 0:
+        return "", 0.0
+    big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(big, 18, 18, 18, 18, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    result, _ = engine()(padded, use_det=True, use_cls=False, use_rec=True)
+    if not result:
+        result, _ = engine()(padded, use_det=False, use_cls=False, use_rec=True)
+        if not result:
+            return "", 0.0
+        return str(result[0][0]).strip(), float(result[0][1])
+    text = " ".join(str(item[1]).strip() for item in result if str(item[1]).strip())
+    score = sum(float(item[2]) for item in result) / len(result)
+    return text, score
+
+
+def ocr_cell_contrast(image, x0: int, x1: int, y0: int, y1: int, scale: float = 4.0) -> tuple[str, float]:
+    height, width = image.shape[:2]
+    x0, x1 = max(0, int(x0)), min(width, int(x1))
+    y0, y1 = max(0, int(y0)), min(height, int(y1))
+    crop = image[y0:y1, x0:x1]
+    if crop.size == 0:
+        return "", 0.0
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(gray)
+    big = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(cv2.cvtColor(big, cv2.COLOR_GRAY2BGR), 18, 18, 18, 18, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    result, _ = engine()(padded, use_det=True, use_cls=False, use_rec=True)
+    if not result:
+        return "", 0.0
+    text = " ".join(str(item[1]).strip() for item in result if str(item[1]).strip())
+    score = sum(float(item[2]) for item in result) / len(result)
+    return text, score
+
+
+def row_lines(image, x0: int, x1: int, y0: int, y1: int, frac: float = 0.22) -> list[int]:
+    height, width = image.shape[:2]
+    x0, x1 = max(0, int(x0)), min(width, int(x1))
+    y0, y1 = max(0, int(y0)), min(height, int(y1))
+    gray = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+    if gray.size == 0:
+        return []
+    binary = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 9)
+    projection = (binary > 0).sum(axis=1)
+    threshold = max(8, binary.shape[1] * frac)
+    peaks = []
+    for y in range(2, len(projection) - 2):
+        if projection[y] >= threshold and projection[y] >= projection[y - 1] and projection[y] >= projection[y + 1]:
+            if not peaks or y - peaks[-1] > 28:
+                peaks.append(y)
+            elif projection[y] > projection[peaks[-1]]:
+                peaks[-1] = y
+    return [peak + y0 for peak in peaks]
+
+
+def flight_bands(lines: list[int]) -> tuple[list[tuple[int, int]], tuple[int, int] | None]:
+    cleaned = []
+    for line in sorted(lines):
+        if not cleaned or line - cleaned[-1] > 24:
+            cleaned.append(line)
+        else:
+            cleaned[-1] = (cleaned[-1] + line) // 2
+    pairs = [
+        (cleaned[index], cleaned[index + 1])
+        for index in range(len(cleaned) - 1)
+        if 75 <= cleaned[index + 1] - cleaned[index] <= 150
+    ]
+    if len(pairs) > 11:
+        pairs = pairs[1:]
+    bands = pairs[:10]
+    total = pairs[10] if len(pairs) > 10 else None
+    if total is None and bands and cleaned:
+        last = bands[-1][1]
+        later = [line for line in cleaned if line > last + 40]
+        if later:
+            total = (last, later[-1] if later[-1] - last <= 160 else later[0])
+    return bands, total
+
+
+def digit_reading(text: str) -> str:
+    compact = text.strip().upper().replace(" ", "")
+    if compact in {"|", "I", "L", "/"}:
+        return "1"
+    if compact in {"II", "LL", "11"}:
+        return "11"
+    digits = re.sub(r"\D", "", compact)
+    if re.fullmatch(r"\d{1,2}", digits):
+        return digits
+    return ""
 
 
 def ocr_region(image, x0: int, x1: int, y0: int, y1: int, scale: float = 2.5) -> list[dict]:
@@ -502,14 +618,338 @@ def aircraft_from_flights(flights: list[dict]) -> list[dict]:
     return aircraft
 
 
+def cell_hours(image, band, whole_x, tenth_x, half=58) -> str:
+    y0, y1 = band
+    whole, _ = ocr_cell(image, whole_x - half, whole_x + half, y0 + 2, y1 - 2)
+    tenths, _ = ocr_cell(image, tenth_x - half, tenth_x + half, y0 + 2, y1 - 2)
+    return hours_from_pair(digit_reading(whole) or whole, digit_reading(tenths) or tenths)
+
+
+def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, list[str]]:
+    height, width = image.shape[:2]
+    date_x = header_x(page_boxes, ("DATE",), width * 0.15)
+    ident_x = header_x(page_boxes, ("IDENT",), width * 0.26)
+    from_x = header_x(page_boxes, ("FROM",), width * 0.32)
+    to_x = header_x(page_boxes, ("TO",), width * 0.38)
+    duration_x = header_x(page_boxes, ("DURATION",), width * 0.44)
+    sel_x = header_x(page_boxes, ("SEL",), width * 0.51)
+    landing_x = header_x(page_boxes, ("DAY", "LANDINGS"), width * 0.92)
+
+    land_bands, land_total = flight_bands(row_lines(image, int(width * 0.88), int(width * 0.95), int(height * 0.20), int(height * 0.82), 0.18))
+    hour_bands, hour_total = flight_bands(row_lines(image, int(duration_x - 90), int(duration_x + 140), int(height * 0.18), int(height * 0.80), 0.26))
+    bands = land_bands if len(land_bands) >= 8 else hour_bands
+    if hour_total is None and hour_bands:
+        last = hour_bands[-1][1]
+        hour_total = (last, min(height - 1, last + 95))
+    total_band = land_total
+
+    year = ""
+    for box in page_boxes:
+        if re.fullmatch(r"20\d{2}", box["text"]):
+            year = box["text"]
+            break
+
+    flights = []
+    raw = []
+    totals = {"hours": "", "dual": "", "landings": ""}
+    for index, band in enumerate(bands):
+        y0, y1 = band
+        text_band = (max(0, y0 - 8), min(height - 1, y1 + 48))
+        hour_band = hour_bands[index] if index < len(hour_bands) else band
+        date_text, _ = ocr_cell(image, date_x - 75, date_x + 95, text_band[0], text_band[1])
+        model_text, _ = ocr_cell(image, ident_x - 230, ident_x - 40, text_band[0], text_band[1])
+        ident_text, _ = ocr_cell(image, ident_x - 70, ident_x + 120, text_band[0], text_band[1])
+        from_text, _ = ocr_cell(image, from_x - 80, from_x + 80, text_band[0], text_band[1])
+        to_text, _ = ocr_cell(image, to_x - 80, to_x + 80, text_band[0], text_band[1])
+        duration = cell_hours(image, hour_band, duration_x - 30, duration_x + 90)
+        sel = cell_hours(image, hour_band, sel_x - 20, sel_x + 105)
+        landing_text, _ = ocr_cell(image, landing_x - 55, landing_x + 55, y0 + 1, y1 - 1)
+
+        date = parse_date(date_text)
+        if not date:
+            date = parse_date(date_text.replace(" ", "/"))
+        model, ident = split_model_ident(f"{model_text} {ident_text}")
+        if not ident:
+            ident = re.sub(r"\D", "", ident_text)[-5:]
+        from_code = airport_code(from_text)
+        to_code = airport_code(to_text)
+        total = choose_hours(duration, sel)
+        landings = digit_reading(landing_text)
+        flags = []
+        if not date:
+            flags.append("date")
+        if not ident:
+            flags.append("aircraftId")
+        if len(from_code) < 3:
+            flags.append("from")
+        if len(to_code) < 3:
+            flags.append("to")
+        if not re.fullmatch(r"\d{1,2}\.\d", total or ""):
+            flags.append("total")
+        if not landings:
+            flags.append("landings")
+        raw.append(" | ".join(part for part in [date_text, model_text, ident_text, from_text, to_text, duration, sel, landing_text] if part))
+        flights.append(
+            {
+                "y": (y0 + y1) / 2,
+                "date": date or date_text,
+                "model": model,
+                "aircraftId": ident,
+                "from": from_code,
+                "to": to_code,
+                "total": total,
+                "leftLandings": landings,
+                "flags": flags,
+            }
+        )
+
+    if hour_total:
+        totals["hours"] = choose_hours(
+            cell_hours(image, hour_total, duration_x - 30, duration_x + 90, half=62),
+            cell_hours(image, hour_total, sel_x - 20, sel_x + 105, half=62),
+        )
+    if total_band:
+        landing_text, _ = ocr_cell(image, landing_x - 60, landing_x + 60, total_band[0] + 1, total_band[1] - 1)
+        totals["landings"] = digit_reading(landing_text)
+    if total_band or hour_total:
+        raw.append(f"PAGE TOTAL {totals['hours']} {totals['landings']}".strip())
+    return flights, totals, year, raw
+
+
+def parse_right_cells(image, page_boxes: list[dict], flights: list[dict]) -> tuple[dict, list[str]]:
+    height, width = image.shape[:2]
+    day_x = header_x(page_boxes, ("DAY",), width * 0.11)
+    dual_x = header_x(page_boxes, ("FLIGHT",), width * 0.25)
+    bands, total_band = flight_bands(row_lines(image, int(width * 0.08), int(width * 0.34), int(height * 0.16), int(height * 0.84), 0.18))
+    totals = {"dual": "", "landings": ""}
+    raw = []
+    count = min(len(bands), len(flights))
+    for index in range(count):
+        set_progress(74 + int(12 * (index + 1) / max(count, 1)), f"Reading landing, dual, and remarks for row {index + 1} of {count}", index + 1, count)
+        y0, y1 = bands[index]
+        landing_text, _ = ocr_cell(image, day_x - 95, day_x + 20, y0 + 1, y1 - 1)
+        dual = cell_hours(image, (y0, y1), dual_x - 55, dual_x + 85, half=48)
+        remark_text, _ = ocr_cell(image, width * 0.50, width * 0.86, y0 + 1, y1 - 1, scale=2.4)
+        landing = digit_reading(landing_text)
+        if landing:
+            flights[index]["landings"] = landing
+        if dual:
+            flights[index]["dual"] = dual
+        if remark_text and len(remark_text) > len(flights[index].get("remarks") or ""):
+            flights[index]["remarks"] = remark_text
+        raw.append(" | ".join(part for part in [landing_text, dual, remark_text] if part))
+    if total_band:
+        landing_text, _ = ocr_cell(image, day_x - 95, day_x + 25, total_band[0] + 1, total_band[1] - 1)
+        totals["landings"] = digit_reading(landing_text)
+        totals["dual"] = cell_hours(image, total_band, dual_x - 45, dual_x + 70, half=56)
+        raw.append(f"PAGE TOTAL {totals['landings']} {totals['dual']}".strip())
+    return totals, raw
+
+
+def longer_landing(right: str, left: str) -> str:
+    right = landing_value(right)
+    left = landing_value(left)
+    if right and left and (right.endswith(left) or left.endswith(right)):
+        return right if len(right) >= len(left) else left
+    return right or left
+
+
+def refine_left_dates(image, page_boxes: list[dict], flights: list[dict]) -> None:
+    width = image.shape[1]
+    date_x = header_x(page_boxes, ("DATE",), width * 0.15)
+    for index, flight in enumerate(flights):
+        set_progress(48 + int(8 * (index + 1) / max(len(flights), 1)), f"Re-reading date row {index + 1} of {len(flights)}", index + 1, len(flights))
+        y = flight.get("y", 0)
+        text, _ = ocr_cell(image, date_x - 80, date_x + 100, y - 52, y + 36)
+        parsed = parse_date(text) or parse_date(text.replace(" ", "/"))
+        current = flight.get("date") or ""
+        current_digits = len(re.sub(r"\D", "", current))
+        if parsed and len(re.sub(r"\D", "", parsed)) >= current_digits:
+            flight["date"] = parsed
+            current = parsed
+            current_digits = len(re.sub(r"\D", "", parsed))
+        if not parse_date(current) or current_digits < 4:
+            again, _ = ocr_cell_contrast(image, date_x - 80, date_x + 100, y - 52, y + 36)
+            retry = parse_date(again) or parse_date(again.replace(" ", "/"))
+            if retry and len(re.sub(r"\D", "", retry)) > current_digits:
+                flight["date"] = retry
+                current = retry
+        if parse_date(flight.get("date") or ""):
+            flight["flags"] = [flag for flag in flight.get("flags", []) if flag != "date"]
+        else:
+            flight.setdefault("flags", []).append("date")
+
+
+def refine_left_hours(image, page_boxes: list[dict], flights: list[dict], totals: dict) -> None:
+    height, width = image.shape[:2]
+    duration_x = header_x(page_boxes, ("DURATION",), width * 0.44)
+    sel_x = header_x(page_boxes, ("SEL",), width * 0.51)
+    bands, _ = flight_bands(row_lines(image, int(duration_x - 90), int(duration_x + 140), int(height * 0.18), int(height * 0.80), 0.26))
+    for index, flight in enumerate(flights):
+        if index >= len(bands):
+            break
+        set_progress(58 + int(12 * (index + 1) / max(len(flights), 1)), f"Reading hour cells for row {index + 1} of {len(flights)}", index + 1, len(flights))
+        band = bands[index]
+        y0, y1 = band[0] + 4, band[1] - 4
+        duration = hours_from_pair(
+            digit_reading(ocr_cell(image, duration_x - 106, duration_x + 2, y0, y1)[0]),
+            digit_reading(ocr_cell(image, duration_x + 14, duration_x + 119, y0, y1)[0]),
+        )
+        sel = hours_from_pair(
+            digit_reading(ocr_cell(image, sel_x - 98, sel_x + 5, y0, y1)[0]),
+            digit_reading(ocr_cell(image, sel_x + 17, sel_x + 122, y0, y1)[0]),
+        )
+        flight["duration"] = duration
+        flight["sel"] = sel
+        chosen = choose_hours(duration, sel, flight.get("total", ""))
+        if chosen:
+            flight["total"] = chosen
+            if re.fullmatch(r"\d{1,2}\.\d", chosen):
+                flight["flags"] = [flag for flag in flight.get("flags", []) if flag != "total"]
+    if bands:
+        last = bands[-1][1]
+        total_band = (last + 2, min(height - 1, last + 95))
+        hours = choose_hours(
+            hours_from_pair(
+                digit_reading(ocr_cell(image, duration_x - 106, duration_x + 2, total_band[0], total_band[1])[0]),
+                digit_reading(ocr_cell(image, duration_x + 14, duration_x + 119, total_band[0], total_band[1])[0]),
+            ),
+            hours_from_pair(
+                digit_reading(ocr_cell(image, sel_x - 98, sel_x + 5, total_band[0], total_band[1])[0]),
+                digit_reading(ocr_cell(image, sel_x + 17, sel_x + 122, total_band[0], total_band[1])[0]),
+            ),
+            totals.get("hours", ""),
+        )
+        if hours:
+            totals["hours"] = hours
+
+
+def complete_hours(value: str) -> bool:
+    return bool(re.fullmatch(r"\d{1,2}\.\d", value or ""))
+
+
+def hours_consensus(*values: str) -> str:
+    complete = [value for value in values if complete_hours(value)]
+    counts = {}
+    for value in complete:
+        counts[value] = counts.get(value, 0) + 1
+    agreed = [value for value, count in counts.items() if count >= 2]
+    return agreed[0] if len(agreed) == 1 else ""
+
+
+def flag_short_aircraft_ids(flights: list[dict]) -> None:
+    idents = [re.sub(r"\D", "", flight.get("aircraftId") or "") for flight in flights]
+    for flight, ident in zip(flights, idents):
+        if not ident:
+            continue
+        if any(other != ident and (other.startswith(ident) or other.endswith(ident)) for other in idents if other):
+            flight.setdefault("flags", []).append("aircraftId")
+            flight["flags"] = list(dict.fromkeys(flight["flags"]))
+
+
+def flag_landing_total(flights: list[dict], page_total: str) -> None:
+    if not page_total or not str(page_total).isdigit():
+        return
+    row_sum = sum(int(flight["landings"]) for flight in flights if str(flight.get("landings") or "").isdigit())
+    if row_sum == int(page_total):
+        return
+    for flight in flights:
+        flight.setdefault("flags", []).append("landings")
+        flight["flags"] = list(dict.fromkeys(flight["flags"]))
+
+
+def reread_landing_cell(image, x0, x1, y0, y1) -> str:
+    first = digit_reading(ocr_cell(image, x0, x1, y0, y1)[0])
+    second = digit_reading(ocr_cell_contrast(image, x0, x1, y0, y1)[0])
+    if first and second and first == second:
+        return first
+    return first or second
+
+
+def reread_landings(left_image, right_image, left_boxes, right_boxes, flights, page_total: str) -> None:
+    left_h, left_w = left_image.shape[:2]
+    right_h, right_w = right_image.shape[:2]
+    left_x = header_x(left_boxes, ("DAY", "LANDINGS"), left_w * 0.92)
+    day_x = header_x(right_boxes, ("DAY",), right_w * 0.11)
+    left_bands, _ = flight_bands(row_lines(left_image, int(left_w * 0.88), int(left_w * 0.95), int(left_h * 0.20), int(left_h * 0.82), 0.18))
+    right_bands, _ = flight_bands(row_lines(right_image, int(right_w * 0.08), int(right_w * 0.34), int(right_h * 0.16), int(right_h * 0.84), 0.18))
+    for index, flight in enumerate(flights):
+        left_value = landing_value(flight.get("leftLandings", ""))
+        right_value = landing_value(flight.get("landings", ""))
+        if index < len(left_bands) and (not left_value or (right_value and left_value != right_value)):
+            y0, y1 = left_bands[index]
+            left_value = reread_landing_cell(left_image, left_x - 55, left_x + 55, y0 + 1, y1 - 1) or left_value
+            flight["leftLandings"] = left_value
+        if index < len(right_bands) and (not right_value or (left_value and left_value != right_value)):
+            y0, y1 = right_bands[index]
+            right_value = reread_landing_cell(right_image, day_x - 95, day_x + 20, y0 + 1, y1 - 1) or right_value
+            flight["landings"] = right_value
+    chosen = [longer_landing(flight.get("landings", ""), flight.get("leftLandings", "")) for flight in flights]
+    row_sum = sum(int(value) for value in chosen if value.isdigit())
+    if page_total and str(page_total).isdigit() and row_sum != int(page_total):
+        for index, flight in enumerate(flights):
+            if index < len(right_bands):
+                y0, y1 = right_bands[index]
+                again = reread_landing_cell(right_image, day_x - 95, day_x + 20, y0 + 1, y1 - 1)
+                if again:
+                    flight["landings"] = again
+            if index < len(left_bands):
+                y0, y1 = left_bands[index]
+                again = reread_landing_cell(left_image, left_x - 55, left_x + 55, y0 + 1, y1 - 1)
+                if again:
+                    flight["leftLandings"] = again
+
+
+def reread_dual_total(image, page_boxes, current: str) -> str:
+    height, width = image.shape[:2]
+    dual_x = header_x(page_boxes, ("FLIGHT",), width * 0.25)
+    _, total_band = flight_bands(row_lines(image, int(width * 0.08), int(width * 0.34), int(height * 0.16), int(height * 0.84), 0.18))
+    if not total_band:
+        return current
+    whole = digit_reading(ocr_cell_contrast(image, dual_x - 100, dual_x - 5, total_band[0] + 1, total_band[1] - 1)[0])
+    tenths = digit_reading(ocr_cell_contrast(image, dual_x + 5, dual_x + 110, total_band[0] + 1, total_band[1] - 1)[0])
+    value = hours_from_pair(whole, tenths)
+    if not current and complete_hours(value):
+        return value
+    return current
+
+
 def run_ocr() -> dict:
+    set_progress(2, "Loading the page photos")
+    try:
+        return _run_ocr()
+    except Exception:
+        set_progress(0, "OCR failed.", running=False)
+        raise
+
+
+def _run_ocr() -> dict:
     left_path, right_path = list_page_images()
     left_image = read_image(left_path)
     right_image = read_image(right_path)
+    set_progress(8, "Reading the left page")
     left_boxes = ocr_image(left_image)
+    set_progress(18, "Reading the right page")
     right_boxes = ocr_image(right_image)
+    set_progress(28, "Parsing left-page columns")
     flights, left_totals, year, left_raw = parse_left(left_image, left_boxes)
+    set_progress(46, f"Parsed {len(flights)} left-page rows", len(flights), len(flights))
+    refine_left_dates(left_image, left_boxes, flights)
+    refine_left_hours(left_image, left_boxes, flights, left_totals)
+    set_progress(72, "Reading right-page columns")
     right_totals, right_raw = parse_right(right_image, right_boxes, flights)
+    cell_totals, cell_raw = parse_right_cells(right_image, right_boxes, flights)
+    if cell_raw:
+        right_raw = cell_raw
+    if len(cell_totals.get("landings") or "") >= 2:
+        left_totals["landings"] = cell_totals["landings"]
+        right_totals["landings"] = cell_totals["landings"]
+    if cell_totals.get("dual"):
+        right_totals["dual"] = cell_totals["dual"]
+    set_progress(90, "Checking landing cells")
+    reread_landings(left_image, right_image, left_boxes, right_boxes, flights, right_totals.get("landings") or left_totals.get("landings") or "")
+    if not complete_hours(right_totals.get("dual") or ""):
+        right_totals["dual"] = reread_dual_total(right_image, right_boxes, right_totals.get("dual") or "")
 
     exported = []
     for flight in flights:
@@ -523,12 +963,23 @@ def run_ocr() -> dict:
             flags.append("dual")
         if flight.get("remarks"):
             flags.append("remarks")
-        landings = best_landing(flight.get("landings", ""), flight.get("leftLandings", ""))
-        if landings:
+        landings = longer_landing(flight.get("landings", ""), flight.get("leftLandings", ""))
+        right_landing = landing_value(flight.get("landings", ""))
+        left_landing = landing_value(flight.get("leftLandings", ""))
+        if right_landing and left_landing and right_landing != left_landing:
+            flags.append("landings")
+        elif landings:
             flags = [flag for flag in flags if flag != "landings"]
         else:
             flags.append("landings")
-        if dual and total and dual != total and re.fullmatch(r"\d{1,2}\.\d", dual) and re.fullmatch(r"\d{1,2}\.\d", total):
+        agreed = hours_consensus(flight.get("duration", ""), flight.get("sel", ""), dual)
+        if agreed:
+            total = agreed
+            if not dual or dual != agreed:
+                dual = agreed
+            flags = [flag for flag in flags if flag not in {"total", "dual"}]
+        elif total or dual:
+            flags.append("total")
             flags.append("dual")
         exported.append(
             {
@@ -549,6 +1000,9 @@ def run_ocr() -> dict:
             }
         )
 
+    flag_short_aircraft_ids(exported)
+    flag_landing_total(exported, right_totals.get("landings") or left_totals.get("landings") or "")
+
     model = rec_model_path()
     draft = {
         "source": "ocr",
@@ -567,6 +1021,7 @@ def run_ocr() -> dict:
     }
     OUTPUT_DIR.mkdir(exist_ok=True)
     DRAFT_PATH.write_text(json.dumps(draft, indent=2), encoding="utf-8")
+    set_progress(100, f"Parsed {len(exported)} flight rows", len(exported), len(exported), running=False)
     return draft
 
 

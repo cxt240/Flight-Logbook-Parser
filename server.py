@@ -7,7 +7,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from ocr_logbook import DRAFT_PATH, list_page_images, run_ocr
+from ocr_logbook import DRAFT_PATH, get_progress, list_page_images, run_ocr
 
 ROOT = Path(__file__).resolve().parent
 
@@ -38,6 +38,9 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(json.loads(DRAFT_PATH.read_text(encoding="utf-8")))
             else:
                 self._json({"source": "none", "flights": [], "aircraft": [], "raw": {"left": [], "right": []}})
+            return
+        if path == "/api/ocr-progress":
+            self._json(get_progress())
             return
         if path == "/api/ocr":
             try:

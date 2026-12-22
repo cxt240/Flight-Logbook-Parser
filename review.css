@@ -64,6 +64,20 @@ button.secondary {
   border: 1px solid var(--line);
 }
 
+.progress {
+  flex: 1 1 220px;
+  height: 10px;
+  background: #e7e1d6;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-bar {
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+}
+
 .controls label {
   display: flex;
   gap: 8px;
