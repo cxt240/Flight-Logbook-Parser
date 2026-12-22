@@ -64,14 +64,26 @@ def engine() -> RapidOCR:
     return _ENGINE
 
 
+def page_image(side: str) -> Path | None:
+    for suffix in (".jpg", ".jpeg", ".png"):
+        path = PAGES_DIR / f"{side}{suffix}"
+        if path.exists():
+            return path
+    return None
+
+
 def list_page_images() -> list[Path]:
+    left = page_image("left")
+    right = page_image("right")
+    if left and right:
+        return [left, right]
     images = [
         path
         for path in sorted(PAGES_DIR.iterdir())
         if path.suffix.lower() in {".jpg", ".jpeg", ".png"}
     ]
     if len(images) < 2:
-        raise FileNotFoundError("Need a left-page photo and a right-page photo in pages/.")
+        raise FileNotFoundError("Upload a left-page photo and a right-page photo.")
     return images[:2]
 
 
@@ -137,6 +149,222 @@ def ocr_cell_contrast(image, x0: int, x1: int, y0: int, y1: int, scale: float = 
     text = " ".join(str(item[1]).strip() for item in result if str(item[1]).strip())
     score = sum(float(item[2]) for item in result) / len(result)
     return text, score
+
+
+def _peaks(projection, min_gap: int, threshold: float) -> list[int]:
+    found: list[int] = []
+    for index in range(2, len(projection) - 2):
+        if projection[index] >= threshold and projection[index] >= projection[index - 1] and projection[index] >= projection[index + 1]:
+            if not found or index - found[-1] > min_gap:
+                found.append(index)
+            elif projection[index] > projection[found[-1]]:
+                found[-1] = index
+    return found
+
+
+def _horizontal_rules(gray, x: int, y0: int, y1: int, half: int = 10, frac: float = 0.32) -> list[int]:
+    height, width = gray.shape[:2]
+    xa, xb = max(0, x - half), min(width, x + half)
+    y0, y1 = max(0, y0), min(height, y1)
+    strip = gray[y0:y1, xa:xb]
+    if strip.size == 0:
+        return []
+    binary = cv2.adaptiveThreshold(strip, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 21, 6)
+    projection = (binary > 0).sum(axis=1)
+    return [peak + y0 for peak in _peaks(projection, 28, max(4, strip.shape[1] * frac))]
+
+
+def _route_columns(gray) -> list[int]:
+    height, width = gray.shape[:2]
+    x0, x1 = int(width * 0.25), int(width * 0.48)
+    y0, y1 = int(height * 0.18), int(height * 0.80)
+    crop = gray[y0:y1, x0:x1]
+    if crop.size == 0:
+        return []
+    binary = cv2.adaptiveThreshold(crop, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 25))
+    vertical = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
+    projection = (vertical > 0).sum(axis=0)
+    lines = [peak + x0 for peak in _peaks(projection, 16, max(8, crop.shape[0] * 0.35))]
+    if len(lines) < 3:
+        return []
+    best = None
+    best_score = None
+    for index in range(len(lines) - 2):
+        left, mid, right = lines[index : index + 3]
+        gap_a, gap_b = mid - left, right - mid
+        if gap_a < width * 0.03 or gap_b < width * 0.03:
+            continue
+        score = abs(gap_a - gap_b)
+        if best_score is None or score < best_score:
+            best = [left, mid, right]
+            best_score = score
+    return best or lines[:3]
+
+
+def _nearest_rule(lines: list[int], target: int, limit: int = 36) -> int:
+    best = target
+    best_delta = limit
+    for line in lines:
+        delta = abs(line - target)
+        if delta < best_delta:
+            best = line
+            best_delta = delta
+    return best
+
+
+def _norm_poly(points: list[tuple[int, int]], width: int, height: int) -> list[list[float]]:
+    return [[round(x / width, 5), round(y / height, 5)] for x, y in points]
+
+
+def _vertical_rules(gray, x0: int, x1: int, y0: int, y1: int, frac: float = 0.18) -> list[int]:
+    height, width = gray.shape[:2]
+    x0, x1 = max(0, x0), min(width, x1)
+    y0, y1 = max(0, y0), min(height, y1)
+    crop = gray[y0:y1, x0:x1]
+    if crop.size == 0:
+        return []
+    binary = cv2.adaptiveThreshold(crop, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 25))
+    vertical = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
+    projection = (vertical > 0).sum(axis=0)
+    return [peak + x0 for peak in _peaks(projection, 14, max(8, crop.shape[0] * frac))]
+
+
+def _snap_column(lines: list[int], expected: float, limit: float) -> int:
+    best = int(expected)
+    best_delta = limit
+    for line in lines:
+        delta = abs(line - expected)
+        if delta < best_delta:
+            best = line
+            best_delta = delta
+    return best
+
+
+def _column_edges(gray, fractions: list[float], x0f: float, x1f: float) -> list[int]:
+    height, width = gray.shape[:2]
+    lines = _vertical_rules(gray, int(width * x0f), int(width * x1f), int(height * 0.18), int(height * 0.80))
+    return [_snap_column(lines, width * fraction, width * 0.03) for fraction in fractions]
+
+
+def _flight_edges(lines: list[int], height: int) -> list[int]:
+    edges: list[int] = []
+    for line in lines:
+        if line <= height * 0.18:
+            continue
+        if not edges:
+            edges.append(line)
+            continue
+        gap = line - edges[-1]
+        if gap < 70:
+            continue
+        edges.append(line)
+        if len(edges) == 11:
+            break
+    return edges if len(edges) == 11 else []
+
+
+def _row_edges(gray, columns: list[int], guide_x: int) -> dict[int, list[int]]:
+    height = gray.shape[0]
+    y0, y1 = int(height * 0.12), int(height * 0.88)
+    guide = _horizontal_rules(gray, guide_x, y0, y1, frac=0.28)
+    mid_edges = _flight_edges(guide, height)
+    if not mid_edges:
+        return {}
+    edges = {}
+    for column in columns:
+        found = _horizontal_rules(gray, column, y0, y1, frac=0.22)
+        edges[column] = [_nearest_rule(found, line) for line in mid_edges]
+    edges[guide_x] = mid_edges
+    return edges
+
+
+def _cell_poly(edges: dict[int, list[int]], x_left: int, x_right: int, index: int, width: int, height: int) -> list[list[float]]:
+    return _norm_poly(
+        [
+            (x_left, edges[x_left][index]),
+            (x_right, edges[x_right][index]),
+            (x_right, edges[x_right][index + 1]),
+            (x_left, edges[x_left][index + 1]),
+        ],
+        width,
+        height,
+    )
+
+
+def left_layout(image) -> dict:
+    height, width = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    columns = _column_edges(
+        gray,
+        [0.128, 0.171, 0.219, 0.289, 0.3515, 0.413, 0.477, 0.873, 0.894, 0.957],
+        0.10,
+        0.98,
+    )
+    route = _route_columns(gray)
+    if len(route) == 3:
+        columns[3], columns[4], columns[5] = route
+    edges = _row_edges(gray, columns, columns[4])
+    if not edges:
+        return {"width": width, "height": height, "rows": []}
+    fields = {
+        "date": (columns[0], columns[1]),
+        "aircraftId": (columns[1], columns[3]),
+        "from": (columns[3], columns[4]),
+        "to": (columns[4], columns[5]),
+        "total": (columns[5], columns[6]),
+        "landings": (columns[7], columns[8]),
+    }
+    rows = []
+    for index in range(10):
+        rows.append({field: _cell_poly(edges, left, right, index, width, height) for field, (left, right) in fields.items()})
+    return {"width": width, "height": height, "rows": rows}
+
+
+def right_layout(image) -> dict:
+    height, width = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    columns = _column_edges(
+        gray,
+        [0.040, 0.0845, 0.148, 0.234, 0.280, 0.342, 0.403, 0.464, 0.523, 0.893],
+        0.02,
+        0.95,
+    )
+    edges = _row_edges(gray, columns, columns[5])
+    if not edges:
+        return {"width": width, "height": height, "rows": []}
+    fields = {
+        "landings": (columns[0], columns[1]),
+        "dual": (columns[3], columns[4]),
+        "xc": (columns[4], columns[5]),
+        "night": (columns[5], columns[6]),
+        "solo": (columns[6], columns[7]),
+        "pic": (columns[7], columns[8]),
+        "remarks": (columns[8], columns[9]),
+    }
+    rows = []
+    for index in range(10):
+        rows.append({field: _cell_poly(edges, left, right, index, width, height) for field, (left, right) in fields.items()})
+    return {"width": width, "height": height, "rows": rows}
+
+
+def airport_layout(image) -> dict:
+    return left_layout(image)
+
+
+def page_layout() -> dict:
+    left = page_image("left")
+    right = page_image("right")
+    layout = {
+        "left": {"width": 0, "height": 0, "rows": []},
+        "right": {"width": 0, "height": 0, "rows": []},
+    }
+    if left is not None:
+        layout["left"] = left_layout(read_image(left))
+    if right is not None:
+        layout["right"] = right_layout(read_image(right))
+    return layout
 
 
 def row_lines(image, x0: int, x1: int, y0: int, y1: int, frac: float = 0.22) -> list[int]:
@@ -396,6 +624,19 @@ def airport_code(text: str) -> str:
     return re.sub(r"[^A-Z]", "", text.upper())[:4]
 
 
+def airport_codes(text: str) -> list[str]:
+    return re.findall(r"[A-Z]{3,4}", text.upper())
+
+
+def split_route(from_text: str, to_text: str) -> tuple[str, str, str]:
+    from_codes = airport_codes(from_text)
+    to_codes = airport_codes(to_text)
+    route = from_codes[1:] + (to_codes[:-1] if len(to_codes) > 1 else [])
+    from_code = from_codes[0] if from_codes else airport_code(from_text)
+    to_code = to_codes[-1] if to_codes else airport_code(to_text)
+    return from_code, " ".join(route), to_code
+
+
 def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, list[str]]:
     height, width = image.shape[:2]
     date_x = header_x(page_boxes, ("DATE",), width * 0.15)
@@ -446,8 +687,7 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
 
         date, raw_date = best_date(date_hits)
         model, ident = split_model_ident(row_text(sorted(ident_hits, key=lambda box: box["x"])))
-        from_code = airport_code(row_text(from_hits))
-        to_code = airport_code(row_text(to_hits))
+        from_code, route, to_code = split_route(row_text(from_hits), row_text(to_hits))
         duration = hours_for_row(boxes, flights, index, duration_x - 30, duration_x + 90)
         sel = hours_for_row(boxes, flights, index, sel_x - 20, sel_x + 110)
         total = choose_hours(duration, sel)
@@ -489,6 +729,7 @@ def parse_left(image, page_boxes: list[dict]) -> tuple[list[dict], dict, str, li
                 "model": model,
                 "aircraftId": ident,
                 "from": from_code,
+                "route": route,
                 "to": to_code,
                 "total": total,
                 "leftLandings": landings,
@@ -696,6 +937,7 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
                 "model": model,
                 "aircraftId": ident,
                 "from": from_code,
+                "route": route,
                 "to": to_code,
                 "total": total,
                 "leftLandings": landings,
@@ -986,6 +1228,7 @@ def _run_ocr() -> dict:
                 "date": flight.get("date") or "",
                 "aircraftId": ident,
                 "from": flight.get("from") or "",
+                "route": flight.get("route") or "",
                 "to": flight.get("to") or "",
                 "total": total,
                 "dual": dual,
@@ -1018,6 +1261,7 @@ def _run_ocr() -> dict:
         "aircraft": aircraft_from_flights(exported),
         "flights": exported,
         "raw": {"left": left_raw, "right": right_raw},
+        "layout": page_layout(),
     }
     OUTPUT_DIR.mkdir(exist_ok=True)
     DRAFT_PATH.write_text(json.dumps(draft, indent=2), encoding="utf-8")

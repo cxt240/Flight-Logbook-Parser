@@ -4,7 +4,7 @@ Run local OCR on paper logbook photos, edit the draft, and export a ForeFlight i
 
 ## Folders
 
-- `pages/` holds the logbook photos. Use one spread as two images: left page, then right page.
+- Upload the left-page photo and the right-page photo on the review page. The app stores them locally in `pages/`.
 - `templates/` holds the ForeFlight CSV template. Keep the header rows unchanged.
 - `output/` stores the latest OCR draft after you click **Run OCR**.
 
@@ -28,13 +28,16 @@ docker compose down
 
 ## Use the review page
 
-1. Click **Run OCR**. That button calls `/api/ocr`, which runs RapidOCR in `ocr_logbook.py` on the photos in `pages/`. The page starts empty. Aircraft IDs and totals appear only from that OCR pass.
-2. Check the year. Dates on the page are month and day. Export writes `YYYY-MM-DD` with this year.
-3. Compare the photos with the raw OCR text and the flight table.
-4. Edit any cell. Yellow cells are the ones OCR was unsure about.
-5. Watch the totals. Hours, dual received, and day landings should match the page totals OCR read.
-6. Click **Download CSV** at the top, or **Export CSV** beside the preview.
-7. Import the downloaded file in ForeFlight with the logbook template importer.
+1. Click **Upload left** and **Upload right**, then choose the two page photos.
+2. Click **Run OCR**. That button calls `/api/ocr`, which runs RapidOCR in `ocr_logbook.py` on the uploaded photos. Aircraft IDs and totals appear only from that OCR pass.
+3. Check the year. Dates on the page are month and day. Export writes `YYYY-MM-DD` with this year.
+4. Keep the photos in the side panel while you edit. Use Left page or Right page, and Zoom if a cell is hard to read.
+5. Edit any cell. Yellow cells are the ones OCR was unsure about. Put intermediate airports in **Route**, separated by spaces.
+6. In **Airports identified** or **Aircraft identified**, select a value to highlight the matching cells in the table and on the page photo. Correct the confirmed value to apply it to every highlighted cell.
+7. Click a flight cell to highlight that same cell on the left or right page photo.
+8. Watch the totals. Hours, dual received, and day landings should match the page totals OCR read.
+9. Click **Download CSV** at the top, or **Export CSV** beside the preview.
+10. Import the downloaded file in ForeFlight with the logbook template importer.
 
 Handwriting OCR will miss cells. The paper logbook stays the record. Treat the CSV as a draft until the rows match the page.
 
@@ -43,3 +46,4 @@ Handwriting OCR will miss cells. The paper logbook stays the record. Treat the C
 - Aircraft IDs are written as N-numbers when OCR finds a tail number.
 - Day landings from the paper column go to **Landing Full-Stop Day**. Split full-stop and touch-and-go in the table if you need that distinction.
 - Remarks come from the OCR text on the right page. Edit them before export.
+- Route is written to the ForeFlight Route column. Use spaces between intermediate airport codes.

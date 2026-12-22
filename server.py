@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
-from ocr_logbook import DRAFT_PATH, get_progress, list_page_images, run_ocr
+from ocr_logbook import DRAFT_PATH, PAGES_DIR, get_progress, list_page_images, page_layout, run_ocr
 
 ROOT = Path(__file__).resolve().parent
 
@@ -35,9 +35,14 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path == "/api/draft":
             if DRAFT_PATH.exists():
-                self._json(json.loads(DRAFT_PATH.read_text(encoding="utf-8")))
+                draft = json.loads(DRAFT_PATH.read_text(encoding="utf-8"))
             else:
-                self._json({"source": "none", "flights": [], "aircraft": [], "raw": {"left": [], "right": []}})
+                draft = {"source": "none", "flights": [], "aircraft": [], "raw": {"left": [], "right": []}}
+            try:
+                draft["layout"] = page_layout()
+            except Exception:
+                draft.setdefault("layout", {"left": {"rows": []}})
+            self._json(draft)
             return
         if path == "/api/ocr-progress":
             self._json(get_progress())
@@ -49,6 +54,31 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json({"error": str(error)}, 500)
             return
         super().do_GET()
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if path != "/api/upload":
+            self._json({"error": "Unknown upload path."}, 404)
+            return
+        side = parse_qs(urlparse(self.path).query).get("side", [""])[0]
+        if side not in {"left", "right"}:
+            self._json({"error": "Upload side must be left or right."}, 400)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        data = self.rfile.read(length)
+        if data.startswith(b"\xff\xd8\xff"):
+            suffix = ".jpg"
+        elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+            suffix = ".png"
+        else:
+            self._json({"error": "Upload a JPEG or PNG photo."}, 400)
+            return
+        PAGES_DIR.mkdir(exist_ok=True)
+        for old in PAGES_DIR.glob(f"{side}.*"):
+            old.unlink()
+        dest = PAGES_DIR / f"{side}{suffix}"
+        dest.write_bytes(data)
+        self._json({"side": side, "path": f"pages/{dest.name}"})
 
 
 if __name__ == "__main__":

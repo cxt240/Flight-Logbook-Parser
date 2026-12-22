@@ -1,6 +1,12 @@
 const state = {
   year: "",
   aircraft: [],
+  airports: [],
+  selectedAirport: "",
+  aircraftIds: [],
+  selectedAircraft: "",
+  selectedCell: null,
+  layout: { left: { rows: [] }, right: { rows: [] } },
   flights: [],
   pageTotals: { hours: "", dual: "", landings: "" },
   raw: { left: [], right: [] },
@@ -9,6 +15,8 @@ const state = {
 };
 
 const aircraftBody = document.querySelector("#aircraftTable tbody");
+const aircraftIdentBody = document.querySelector("#aircraftIdentTable tbody");
+const airportBody = document.querySelector("#airportTable tbody");
 const flightBody = document.querySelector("#flightTable tbody");
 const totalsEl = document.querySelector("#totals");
 const previewEl = document.querySelector("#csvPreview");
@@ -96,6 +104,7 @@ function applyDraft(draft) {
     date: flight.date || "",
     aircraftId: flight.aircraftId || "",
     from: flight.from || "",
+    route: flight.route || "",
     to: flight.to || "",
     total: flight.total || "",
     dual: flight.dual || "",
@@ -108,6 +117,9 @@ function applyDraft(draft) {
     flags: flight.flags || [],
   }));
   state.pageTotals = draft.pageTotals || { hours: "", dual: "", landings: "" };
+  rebuildAirports();
+  rebuildAircraftIds();
+  state.layout = draft.layout || { left: { rows: [] }, right: { rows: [] } };
   state.raw = draft.raw || { left: [], right: [] };
   state.status = draft.source === "ocr"
     ? `Read by ${draft.engine || "local OCR"} in ${draft.module || "ocr_logbook.py"}: ${state.flights.length} flight rows.`
@@ -141,6 +153,7 @@ function buildCsv() {
     row[1] = flight.aircraftId;
     row[2] = flight.from;
     row[3] = flight.to;
+    row[4] = flight.route;
     row[11] = flight.total;
     row[12] = flight.pic;
     row[14] = flight.night;
@@ -171,6 +184,242 @@ function renderTotals() {
   }).join("");
 }
 
+function airportCodesFromFlight(flight) {
+  return [flight.from, flight.to, ...(flight.route || "").split(/\s+/)]
+    .map((code) => String(code || "").trim().toUpperCase())
+    .filter(Boolean);
+}
+
+function airportPlaces(code) {
+  const wanted = String(code || "").trim().toUpperCase();
+  const places = [];
+  state.flights.forEach((flight, index) => {
+    if ((flight.from || "").trim().toUpperCase() === wanted) places.push({ flight: index, field: "from", label: `${index + 1} From` });
+    if ((flight.route || "").split(/\s+/).some((part) => part.trim().toUpperCase() === wanted)) {
+      places.push({ flight: index, field: "route", label: `${index + 1} Route` });
+    }
+    if ((flight.to || "").trim().toUpperCase() === wanted) places.push({ flight: index, field: "to", label: `${index + 1} To` });
+  });
+  return places;
+}
+
+function rebuildAirports() {
+  const previous = new Map((state.airports || []).map((airport) => [airport.ocr, airport.confirmed]));
+  const counts = new Map();
+  state.flights.forEach((flight) => {
+    airportCodesFromFlight(flight).forEach((code) => {
+      counts.set(code, (counts.get(code) || 0) + 1);
+    });
+  });
+  state.airports = [...counts.entries()].map(([ocr, count]) => ({
+    ocr,
+    confirmed: previous.get(ocr) || ocr,
+    count,
+    places: airportPlaces(ocr),
+  }));
+  if (state.selectedAirport && !state.airports.some((airport) => airport.ocr === state.selectedAirport)) {
+    state.selectedAirport = "";
+  }
+}
+
+function selectedAirportCodes() {
+  const airport = state.airports.find((item) => item.ocr === state.selectedAirport);
+  if (!airport) return new Set();
+  return new Set([airport.ocr, airport.confirmed].filter(Boolean).map((code) => code.toUpperCase()));
+}
+
+function cellMatchesAirport(value, codes) {
+  return String(value || "")
+    .split(/\s+/)
+    .some((part) => codes.has(part.trim().toUpperCase()));
+}
+
+function aircraftPlaces(aircraftId) {
+  const wanted = String(aircraftId || "").trim().toUpperCase();
+  return state.flights.flatMap((flight, index) => (
+    (flight.aircraftId || "").trim().toUpperCase() === wanted
+      ? [{ flight: index, field: "aircraftId", label: `${index + 1} Aircraft` }]
+      : []
+  ));
+}
+
+function rebuildAircraftIds() {
+  const previous = new Map((state.aircraftIds || []).map((item) => [item.ocr, item.confirmed]));
+  const counts = new Map();
+  state.flights.forEach((flight) => {
+    const id = String(flight.aircraftId || "").trim().toUpperCase();
+    if (id) counts.set(id, (counts.get(id) || 0) + 1);
+  });
+  state.aircraftIds = [...counts.entries()].map(([ocr, count]) => ({
+    ocr,
+    confirmed: previous.get(ocr) || ocr,
+    count,
+    places: aircraftPlaces(ocr),
+  }));
+  if (state.selectedAircraft && !state.aircraftIds.some((item) => item.ocr === state.selectedAircraft)) {
+    state.selectedAircraft = "";
+  }
+}
+
+function selectedAircraftIds() {
+  const item = state.aircraftIds.find((entry) => entry.ocr === state.selectedAircraft);
+  if (!item) return new Set();
+  return new Set([item.ocr, item.confirmed].filter(Boolean).map((value) => value.toUpperCase()));
+}
+
+function polygonMarkup(points) {
+  if (!points) return "";
+  return `<polygon points="${points.map((point) => point.join(",")).join(" ")}"></polygon>`;
+}
+
+function highlightAirportCells() {
+  const codes = selectedAirportCodes();
+  const aircraftIds = selectedAircraftIds();
+  document.querySelectorAll("#airportTable tbody tr").forEach((row) => {
+    row.classList.toggle("selected", row.dataset.airportRow === state.selectedAirport);
+  });
+  document.querySelectorAll("#aircraftIdentTable tbody tr").forEach((row) => {
+    row.classList.toggle("selected", row.dataset.aircraftRow === state.selectedAircraft);
+  });
+  document.querySelectorAll("#flightTable td").forEach((cell) => {
+    cell.classList.remove("airport-hit", "cell-hit");
+  });
+  document.querySelectorAll("#flightTable [data-key=from], #flightTable [data-key=route], #flightTable [data-key=to]").forEach((input) => {
+    input.closest("td").classList.toggle("airport-hit", codes.size > 0 && cellMatchesAirport(input.value, codes));
+  });
+  document.querySelectorAll("#flightTable [data-key=aircraftId]").forEach((input) => {
+    input.closest("td").classList.toggle("airport-hit", aircraftIds.size > 0 && aircraftIds.has(input.value.trim().toUpperCase()));
+  });
+  if (state.selectedCell) {
+    const input = document.querySelector(`#flightTable [data-flight="${state.selectedCell.flight}"][data-key="${state.selectedCell.field}"]`);
+    if (input) input.closest("td").classList.add("cell-hit");
+  }
+  renderPhotoMarks();
+}
+
+function renderPhotoMarks() {
+  const leftSvg = document.querySelector("#photoMarksLeft");
+  const rightSvg = document.querySelector("#photoMarksRight");
+  if (!leftSvg || !rightSvg) return;
+  const codes = selectedAirportCodes();
+  const aircraftIds = selectedAircraftIds();
+  const leftRows = state.layout?.left?.rows || [];
+  const rightRows = state.layout?.right?.rows || [];
+  leftSvg.innerHTML = leftRows.map((row, index) => {
+    const flight = state.flights[index];
+    if (!flight) return "";
+    const marks = [];
+    if (codes.size > 0) {
+      const routeHit = cellMatchesAirport(flight.route, codes);
+      if (routeHit || cellMatchesAirport(flight.from, codes)) marks.push(polygonMarkup(row.from));
+      if (routeHit || cellMatchesAirport(flight.to, codes)) marks.push(polygonMarkup(row.to));
+    }
+    if (aircraftIds.size > 0 && aircraftIds.has((flight.aircraftId || "").trim().toUpperCase())) {
+      marks.push(polygonMarkup(row.aircraftId));
+    }
+    if (state.selectedCell && state.selectedCell.flight === index) {
+      const field = state.selectedCell.field === "route" ? ["from", "to"] : [state.selectedCell.field];
+      field.forEach((key) => marks.push(polygonMarkup(row[key])));
+    }
+    return marks.join("");
+  }).join("");
+  rightSvg.innerHTML = rightRows.map((row, index) => {
+    if (!state.selectedCell || state.selectedCell.flight !== index) return "";
+    return polygonMarkup(row[state.selectedCell.field]);
+  }).join("");
+}
+
+function clearHighlights() {
+  state.selectedAirport = "";
+  state.selectedAircraft = "";
+  state.selectedCell = null;
+}
+
+function selectAirport(ocr, scrollTarget) {
+  clearHighlights();
+  state.selectedAirport = ocr || "";
+  if (state.selectedAirport) showSide("left");
+  highlightAirportCells();
+  if (!scrollTarget || !state.selectedAirport) return;
+  const cell = typeof scrollTarget === "object"
+    ? document.querySelector(`#flightTable input[data-flight="${scrollTarget.flight}"][data-key="${scrollTarget.field}"]`)
+    : document.querySelector("#flightTable td.airport-hit");
+  if (cell) cell.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+function selectAircraft(ocr, scrollTarget) {
+  clearHighlights();
+  state.selectedAircraft = ocr || "";
+  if (state.selectedAircraft) showSide("left");
+  highlightAirportCells();
+  if (!scrollTarget || !state.selectedAircraft) return;
+  const cell = typeof scrollTarget === "object"
+    ? document.querySelector(`#flightTable input[data-flight="${scrollTarget.flight}"][data-key="aircraftId"]`)
+    : document.querySelector("#flightTable td.airport-hit");
+  if (cell) cell.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+function selectFlightCell(flight, field) {
+  clearHighlights();
+  state.selectedCell = { flight, field };
+  const rightFields = ["dual", "remarks", "pic", "night", "solo", "xc"];
+  showSide(rightFields.includes(field) || field === "landings" ? "right" : "left");
+  highlightAirportCells();
+}
+
+function applyAircraftId(index, confirmed) {
+  const item = state.aircraftIds[index];
+  if (!item) return;
+  const next = confirmed.trim().toUpperCase();
+  const replace = new Set([item.ocr, item.confirmed].filter(Boolean));
+  state.flights.forEach((flight) => {
+    if (replace.has((flight.aircraftId || "").toUpperCase())) flight.aircraftId = next;
+  });
+  state.aircraft.forEach((aircraft) => {
+    if (replace.has((aircraft.aircraftId || "").toUpperCase())) aircraft.aircraftId = next;
+  });
+  item.confirmed = next;
+}
+
+function applyAirport(index, confirmed) {
+  const airport = state.airports[index];
+  if (!airport) return;
+  const next = confirmed.trim().toUpperCase();
+  const replace = new Set([airport.ocr, airport.confirmed].filter(Boolean));
+  state.flights.forEach((flight) => {
+    if (replace.has((flight.from || "").toUpperCase())) flight.from = next;
+    if (replace.has((flight.to || "").toUpperCase())) flight.to = next;
+    flight.route = (flight.route || "")
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((code) => (replace.has(code.toUpperCase()) ? next : code))
+      .join(" ");
+  });
+  airport.confirmed = next;
+}
+
+function renderAircraftIds() {
+  aircraftIdentBody.innerHTML = state.aircraftIds.map((item, index) => `
+    <tr data-aircraft-row="${item.ocr}" class="${item.ocr === state.selectedAircraft ? "selected" : ""}">
+      <td><button type="button" class="linkish" data-aircraft-select="${item.ocr}">${item.ocr}</button></td>
+      <td><input data-aircraft-ident="${index}" value="${item.confirmed}"></td>
+      <td>${item.count}</td>
+      <td class="airport-places">${item.places.map((place) => `<button type="button" class="linkish" data-aircraft-place="${item.ocr}" data-flight="${place.flight}">${place.label}</button>`).join(" ")}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="4">No aircraft IDs identified yet.</td></tr>`;
+}
+
+function renderAirports() {
+  airportBody.innerHTML = state.airports.map((airport, index) => `
+    <tr data-airport-row="${airport.ocr}" class="${airport.ocr === state.selectedAirport ? "selected" : ""}">
+      <td><button type="button" class="linkish" data-airport-select="${airport.ocr}">${airport.ocr}</button></td>
+      <td><input data-airport="${index}" value="${airport.confirmed}"></td>
+      <td>${airport.count}</td>
+      <td class="airport-places">${airport.places.map((place) => `<button type="button" class="linkish" data-airport-place="${airport.ocr}" data-flight="${place.flight}" data-key="${place.field}">${place.label}</button>`).join(" ")}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="4">No airport codes identified yet.</td></tr>`;
+}
+
 function renderAircraft() {
   aircraftBody.innerHTML = state.aircraft.map((aircraft, index) => `
     <tr>
@@ -187,6 +436,7 @@ function renderFlights() {
       <td class="date ${flight.flags?.includes("date") ? "flag" : ""}"><input data-flight="${index}" data-key="date" value="${flight.date}"></td>
       <td class="${flight.flags?.includes("aircraftId") ? "flag" : ""}"><input data-flight="${index}" data-key="aircraftId" value="${flight.aircraftId}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="from" value="${flight.from}"></td>
+      <td><input data-flight="${index}" data-key="route" value="${flight.route || ""}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="to" value="${flight.to}"></td>
       <td class="narrow ${flight.flags?.includes("total") ? "flag" : ""}"><input data-flight="${index}" data-key="total" value="${flight.total}"></td>
       <td class="narrow ${flight.flags?.includes("dual") ? "flag" : ""}"><input data-flight="${index}" data-key="dual" value="${flight.dual}"></td>
@@ -195,7 +445,7 @@ function renderFlights() {
       <td class="narrow"><input data-flight="${index}" data-key="night" value="${flight.night}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="solo" value="${flight.solo}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="xc" value="${flight.xc}"></td>
-      <td class="remarks ${flight.flags?.includes("remarks") ? "flag" : ""}"><textarea data-flight="${index}" data-key="remarks">${flight.remarks}</textarea></td>
+      <td class="remarks ${flight.flags?.includes("remarks") ? "flag" : ""}"><textarea data-flight="${index}" data-key="remarks" spellcheck="true" lang="en">${flight.remarks}</textarea></td>
       <td><button type="button" class="secondary" data-remove="${index}">Remove</button></td>
     </tr>
   `).join("");
@@ -233,8 +483,14 @@ function renderProgress(progress) {
 
 function render() {
   statusEl.textContent = state.status;
+  rebuildAirports();
+  rebuildAircraftIds();
+  renderAirports();
+  renderAircraftIds();
   renderAircraft();
   renderFlights();
+  highlightAirportCells();
+  renderPhotoMarks();
   renderTotals();
   renderRaw();
   renderPreview();
@@ -307,12 +563,90 @@ document.body.addEventListener("input", (event) => {
     const flight = state.flights[Number(target.dataset.flight)];
     flight[target.dataset.key] = target.value;
     flight.flags = (flight.flags || []).filter((flag) => flag !== target.dataset.key);
+    if (["from", "to", "route"].includes(target.dataset.key)) {
+      rebuildAirports();
+      renderAirports();
+    }
+    if (target.dataset.key === "aircraftId") {
+      rebuildAircraftIds();
+      renderAircraftIds();
+    }
+    highlightAirportCells();
     renderTotals();
     renderPreview();
   }
 });
 
+document.body.addEventListener("change", (event) => {
+  const target = event.target;
+  if (target.dataset.airport) {
+    const airport = state.airports[Number(target.dataset.airport)];
+    applyAirport(Number(target.dataset.airport), target.value);
+    target.value = target.value.trim().toUpperCase();
+    if (airport) {
+      clearHighlights();
+      state.selectedAirport = airport.ocr;
+    }
+    renderFlights();
+    highlightAirportCells();
+    renderPreview();
+  }
+  if (target.dataset.aircraftIdent) {
+    const item = state.aircraftIds[Number(target.dataset.aircraftIdent)];
+    applyAircraftId(Number(target.dataset.aircraftIdent), target.value);
+    target.value = target.value.trim().toUpperCase();
+    const next = target.value.trim().toUpperCase();
+    rebuildAircraftIds();
+    clearHighlights();
+    state.selectedAircraft = next;
+    renderAircraftIds();
+    renderAircraft();
+    renderFlights();
+    highlightAirportCells();
+    renderPreview();
+  }
+  if (target.dataset.aircraft && target.dataset.key === "aircraftId") {
+    const aircraft = state.aircraft[Number(target.dataset.aircraft)];
+    const previous = (target.dataset.previousId || aircraft.aircraftId || "").toUpperCase();
+    const next = target.value.trim().toUpperCase();
+    aircraft.aircraftId = next;
+    target.value = next;
+    state.flights.forEach((flight) => {
+      if ((flight.aircraftId || "").toUpperCase() === previous) flight.aircraftId = next;
+    });
+    rebuildAircraftIds();
+    clearHighlights();
+    state.selectedAircraft = next;
+    renderAircraftIds();
+    renderFlights();
+    highlightAirportCells();
+    renderPreview();
+  }
+});
+
 document.body.addEventListener("click", (event) => {
+  if (event.target.dataset.airportPlace) {
+    selectAirport(event.target.dataset.airportPlace, {
+      flight: Number(event.target.dataset.flight),
+      field: event.target.dataset.key,
+    });
+  } else if (event.target.dataset.aircraftPlace) {
+    selectAircraft(event.target.dataset.aircraftPlace, { flight: Number(event.target.dataset.flight) });
+  } else {
+    const airportSelect = event.target.closest("[data-airport-select], [data-airport-row]");
+    if (airportSelect && !event.target.closest("input")) {
+      const ocr = airportSelect.dataset.airportSelect || airportSelect.dataset.airportRow;
+      selectAirport(ocr, Boolean(event.target.dataset.airportSelect));
+    }
+    const aircraftSelect = event.target.closest("[data-aircraft-select], [data-aircraft-row]");
+    if (aircraftSelect && !event.target.closest("input")) {
+      const ocr = aircraftSelect.dataset.aircraftSelect || aircraftSelect.dataset.aircraftRow;
+      selectAircraft(ocr, Boolean(event.target.dataset.aircraftSelect));
+    }
+  }
+  if (event.target.dataset.flight) {
+    selectFlightCell(Number(event.target.dataset.flight), event.target.dataset.key);
+  }
   const remove = event.target.dataset.remove;
   if (remove !== undefined) {
     state.flights.splice(Number(remove), 1);
@@ -338,7 +672,7 @@ document.querySelector("#resetBtn").addEventListener("click", () => {
 
 document.querySelector("#addFlightBtn").addEventListener("click", () => {
   state.flights.push({
-    date: "", aircraftId: "", from: "", to: "", total: "", dual: "", landings: "",
+    date: "", aircraftId: "", from: "", route: "", to: "", total: "", dual: "", landings: "",
     pic: "", night: "", solo: "", xc: "", remarks: "", flags: [],
   });
   render();
@@ -353,12 +687,96 @@ Promise.all([
   fetch("/api/draft").then((response) => response.json()),
 ]).then(([template, pages, draft]) => {
   state.templateText = template;
-  if (pages.pages?.[0]) photoLeft.src = pages.pages[0];
-  if (pages.pages?.[1]) photoRight.src = pages.pages[1];
+  showPages(pages.pages || []);
   applyDraft(draft);
   render();
 }).catch(() => {
   previewEl.textContent = "Could not load the ForeFlight template or OCR draft.";
+});
+
+function showPages(pages) {
+  if (pages[0]) photoLeft.src = `${pages[0]}?t=${Date.now()}`;
+  if (pages[1]) photoRight.src = `${pages[1]}?t=${Date.now()}`;
+  photoLeft.onload = () => {
+    applyPhotoZoom(Number(document.querySelector("#photoZoom").value) / 100);
+  };
+  photoRight.onload = () => renderPhotoMarks();
+}
+
+function showSide(side) {
+  photoLeft.closest("figure").hidden = side !== "left";
+  photoRight.closest("figure").hidden = side !== "right";
+  document.querySelector("#showLeftBtn").classList.toggle("secondary", side !== "left");
+  document.querySelector("#showRightBtn").classList.toggle("secondary", side !== "right");
+}
+
+async function uploadPage(side, file) {
+  state.status = `Uploading ${side} page...`;
+  statusEl.textContent = state.status;
+  const response = await fetch(`/api/upload?side=${side}`, {
+    method: "POST",
+    headers: { "Content-Type": file.type || "application/octet-stream" },
+    body: file,
+  });
+  const result = await response.json();
+  if (!response.ok || result.error) {
+    state.status = result.error || "Upload failed.";
+    statusEl.textContent = state.status;
+    return;
+  }
+  const pages = await fetch("/api/pages").then((item) => item.json());
+  showPages(pages.pages || []);
+  showSide(side);
+  state.status = `${side === "left" ? "Left" : "Right"} page uploaded. Run OCR when both pages are in.`;
+  statusEl.textContent = state.status;
+}
+
+document.querySelector("#showLeftBtn").addEventListener("click", () => showSide("left"));
+document.querySelector("#showRightBtn").addEventListener("click", () => showSide("right"));
+function applyPhotoZoom(scale) {
+  const zoom = Math.max(1, Math.min(2.5, scale));
+  const dock = document.querySelector(".photo-dock");
+  const width = `${Math.round((dock.clientWidth - 8) * zoom)}px`;
+  document.querySelectorAll(".photo-frame").forEach((frame) => {
+    frame.style.width = width;
+  });
+  document.querySelector("#photoZoom").value = String(Math.round(zoom * 100));
+  renderPhotoMarks();
+}
+
+document.querySelector("#photoZoom").addEventListener("input", (event) => {
+  applyPhotoZoom(Number(event.target.value) / 100);
+});
+document.querySelector(".photo-dock").addEventListener("wheel", (event) => {
+  if (!event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  const current = Number(document.querySelector("#photoZoom").value) / 100;
+  applyPhotoZoom(current + (event.deltaY < 0 ? 0.1 : -0.1));
+}, { passive: false });
+document.querySelector("#uploadLeft").addEventListener("change", (event) => {
+  const file = event.target.files?.[0];
+  if (file) uploadPage("left", file);
+});
+document.querySelector("#uploadRight").addEventListener("change", (event) => {
+  const file = event.target.files?.[0];
+  if (file) uploadPage("right", file);
+});
+document.body.addEventListener("focusin", (event) => {
+  if (event.target.dataset?.airport) {
+    const airport = state.airports[Number(event.target.dataset.airport)];
+    if (airport) selectAirport(airport.ocr, false);
+  }
+  if (event.target.dataset?.aircraftIdent) {
+    const item = state.aircraftIds[Number(event.target.dataset.aircraftIdent)];
+    if (item) selectAircraft(item.ocr, false);
+  }
+  if (event.target.dataset?.aircraft && event.target.dataset.key === "aircraftId") {
+    event.target.dataset.previousId = event.target.value;
+    selectAircraft(event.target.value.trim().toUpperCase(), false);
+  }
+  if (event.target.dataset?.flight) {
+    selectFlightCell(Number(event.target.dataset.flight), event.target.dataset.key);
+  }
 });
 
 render();

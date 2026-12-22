@@ -95,6 +95,90 @@ input, textarea {
   width: 100%;
 }
 
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(280px, 36%) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  max-width: 1600px;
+  margin: 0 auto;
+  padding: 0 12px 24px;
+}
+
+.photo-dock {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  background: var(--bg);
+  padding-bottom: 8px;
+}
+
+.photo-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.photo-dock img {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  height: auto;
+}
+
+.photo-dock figure {
+  overflow: auto;
+  max-height: calc(100vh - 72px);
+}
+
+.photo-marks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.photo-marks polygon {
+  fill: rgba(31, 78, 121, 0.28);
+  stroke: #1f4e79;
+  stroke-width: 0.004;
+}
+
+.dock-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.zoom-label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+}
+
+.upload-btn {
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.upload-btn input { display: none; }
+
+.review-main section,
+.review-main .totals {
+  max-width: none;
+  padding-left: 0;
+  padding-right: 0;
+}
+
 .photos {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -109,7 +193,7 @@ figure {
   overflow: hidden;
 }
 
-img { display: block; width: 100%; height: auto; }
+img { display: block; width: 100%; height: auto; transform-origin: top left; }
 figcaption { padding: 8px 10px; }
 
 .totals {
@@ -141,6 +225,17 @@ table { border-collapse: collapse; width: 100%; min-width: 1280px; }
 th, td { border-bottom: 1px solid var(--line); padding: 6px; text-align: left; vertical-align: top; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; }
 td.flag { background: var(--flag); }
+td.airport-hit, td.cell-hit { background: #d7e8f8; outline: 2px solid #1f4e79; outline-offset: -2px; }
+#airportTable, #aircraftIdentTable, #aircraftTable { min-width: 0; }
+#airportTable tr.selected, #aircraftIdentTable tr.selected { background: #d7e8f8; }
+#airportTable .airport-places, #aircraftIdentTable .airport-places { font-size: 13px; }
+#airportTable .airport-places button, #aircraftIdentTable .airport-places button { margin: 0 6px 4px 0; }
+button.linkish {
+  background: none;
+  color: var(--accent);
+  padding: 0;
+  font-weight: 700;
+}
 td input { min-width: 88px; }
 td.narrow input { width: 72px; min-width: 72px; }
 td.date input { width: 132px; min-width: 132px; }
@@ -158,7 +253,8 @@ td.remarks textarea { min-width: 220px; min-height: 42px; resize: vertical; }
   white-space: pre-wrap;
 }
 
-@media (max-width: 800px) {
-  .top, .photos { display: block; }
-  .photos figure { margin-bottom: 12px; }
+@media (max-width: 900px) {
+  .top, .workspace { display: block; }
+  .photo-dock { margin-bottom: 12px; }
+  .photo-dock figure[hidden] { display: none; }
 }
