@@ -26,6 +26,44 @@ Stop it with:
 docker compose down
 ```
 
+## Run the published image
+
+Docker Hub has the built app as `cyt3/logbook`. This does not need the source code.
+
+Make a folder for the page photos and OCR output, then start the container with those folders mounted:
+
+```bash
+mkdir -p logbook/pages logbook/output
+cd logbook
+docker pull cyt3/logbook:latest
+docker run --rm --name logbook -p 8080:8080 \
+  -v "$PWD/pages:/app/pages" \
+  -v "$PWD/output:/app/output" \
+  cyt3/logbook:latest
+```
+
+On Windows PowerShell:
+
+```powershell
+mkdir logbook\pages, logbook\output
+cd logbook
+docker pull cyt3/logbook:latest
+docker run --rm --name logbook -p 8080:8080 `
+  -v "${PWD}/pages:/app/pages" `
+  -v "${PWD}/output:/app/output" `
+  cyt3/logbook:latest
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). Uploaded photos stay in `pages/`. The latest OCR draft stays in `output/ocr-draft.json`. Mount those folders so a new image pull does not wipe them, and so the files are available if a read needs checking.
+
+To update later:
+
+```bash
+docker pull cyt3/logbook:latest
+```
+
+Then run the same `docker run` command again.
+
 ## Use the review page
 
 1. Click **Upload left** or **Upload right**. Each photo appears in the side panel as soon as it is uploaded. Drag the photo to move it, and use Zoom if a cell is hard to read.

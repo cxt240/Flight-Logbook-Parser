@@ -2,3 +2,8 @@
 .git
 .gitignore
 output
+__pycache__
+*.pyc
+.DS_Store
+pages/*
+!pages/.gitkeep
