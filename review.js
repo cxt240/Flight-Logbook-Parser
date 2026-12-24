@@ -33,6 +33,9 @@ const ocrBtn = document.querySelector("#ocrBtn");
 const rawEl = document.querySelector("#ocrRaw");
 const photoLeft = document.querySelector("#photoLeft");
 const photoRight = document.querySelector("#photoRight");
+const HOUR_FIELDS = ["total", "dual", "pic", "night", "solo", "xc", "actualInstrument", "simulatedInstrument"];
+const RIGHT_FIELDS = ["landings", "nightLandings", "dual", "remarks", "pic", "night", "solo", "xc"];
+const LEFT_FIELDS = ["date", "aircraftId", "from", "to", "total", "landings", "nightLandings", "actualInstrument", "simulatedInstrument"];
 
 function num(value) {
   const n = Number(value);
@@ -134,10 +137,13 @@ function applyDraft(draft) {
     total: flight.total || "",
     dual: flight.dual || "",
     landings: flight.landings || "",
+    nightLandings: flight.nightLandings || "",
     pic: flight.pic || "",
     night: flight.night || "",
     solo: flight.solo || "",
     xc: flight.xc || "",
+    actualInstrument: flight.actualInstrument || "",
+    simulatedInstrument: flight.simulatedInstrument || "",
     remarks: flight.remarks || "",
     flags: flight.flags || [],
     boxes: {},
@@ -195,6 +201,9 @@ function buildCsv() {
     row[15] = flight.solo;
     row[16] = flight.xc;
     row[26] = flight.landings;
+    row[27] = flight.nightLandings;
+    row[30] = flight.actualInstrument;
+    row[31] = flight.simulatedInstrument;
     row[46] = flight.dual;
     row[56] = flight.remarks;
     return row;
@@ -459,8 +468,7 @@ function selectFlightCell(flight, field) {
   state.selectedCell = { flight, field };
   const saved = savedCellBox(flight, field);
   state.ocrPoints = saved || layoutBoxForSelection();
-  const rightFields = ["dual", "remarks", "pic", "night", "solo", "xc"];
-  showSide(rightFields.includes(field) || field === "landings" ? "right" : "left");
+  showSide(cellSide(field));
   highlightAirportCells();
   if (state.ocrPoints && !saved) readSelectedCell();
 }
@@ -576,12 +584,14 @@ function renderAircraft() {
 function blankFlight() {
   return {
     pageRow: null, date: "", aircraftId: "", from: "", route: "", to: "", total: "", dual: "", landings: "",
-    pic: "", night: "", solo: "", xc: "", remarks: "", flags: [], boxes: {},
+    nightLandings: "", pic: "", night: "", solo: "", xc: "", actualInstrument: "", simulatedInstrument: "",
+    remarks: "", flags: [], boxes: {},
   };
 }
 
 function cellSide(field) {
-  return ["dual", "remarks", "pic", "night", "solo", "xc", "landings"].includes(field) ? "right" : "left";
+  if (field === "nightLandings") return "right";
+  return RIGHT_FIELDS.includes(field) ? "right" : "left";
 }
 
 function layoutBoxForSelection() {
@@ -630,10 +640,13 @@ function renderFlights() {
       <td class="narrow ${flight.flags?.includes("total") ? "flag" : ""}"><input data-flight="${index}" data-key="total" value="${flight.total}" placeholder="0.0" title="Hours with one decimal, for example 0.6"></td>
       <td class="narrow ${flight.flags?.includes("dual") ? "flag" : ""}"><input data-flight="${index}" data-key="dual" value="${flight.dual}" placeholder="0.0" title="Hours with one decimal, for example 0.6"></td>
       <td class="narrow ${flight.flags?.includes("landings") ? "flag" : ""}"><input data-flight="${index}" data-key="landings" value="${flight.landings}"></td>
+      <td class="narrow ${flight.flags?.includes("nightLandings") ? "flag" : ""}"><input data-flight="${index}" data-key="nightLandings" value="${flight.nightLandings || ""}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="pic" value="${flight.pic}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="night" value="${flight.night}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="solo" value="${flight.solo}"></td>
       <td class="narrow"><input data-flight="${index}" data-key="xc" value="${flight.xc}"></td>
+      <td class="narrow ${flight.flags?.includes("actualInstrument") ? "flag" : ""}"><input data-flight="${index}" data-key="actualInstrument" value="${flight.actualInstrument || ""}" placeholder="0.0" title="Hours with one decimal, for example 0.6"></td>
+      <td class="narrow ${flight.flags?.includes("simulatedInstrument") ? "flag" : ""}"><input data-flight="${index}" data-key="simulatedInstrument" value="${flight.simulatedInstrument || ""}" placeholder="0.0" title="Hours with one decimal, for example 0.6"></td>
       <td class="remarks ${flight.flags?.includes("remarks") ? "flag" : ""}"><textarea data-flight="${index}" data-key="remarks" spellcheck="true" lang="en">${flight.remarks}</textarea></td>
     </tr>
   `).join("");
@@ -657,8 +670,10 @@ function renderPreview() {
   const csv = buildCsv();
   const lines = csv.trim().split("\n");
   const aircraftLines = lines.slice(5, 5 + Math.max(state.aircraft.length, 1));
+  const flightHeaderAt = lines.findIndex((line) => line.startsWith("Flights Table"));
+  const flightHeader = flightHeaderAt >= 0 ? lines.slice(flightHeaderAt, flightHeaderAt + 3) : [];
   previewEl.textContent = lines.slice(0, 5)
-    .concat(aircraftLines, ["..."], lines.slice(-Math.max(state.flights.length, 1)))
+    .concat(aircraftLines, ["..."], flightHeader, ["..."], lines.slice(-Math.max(state.flights.length, 1)))
     .join("\n");
 }
 
@@ -786,7 +801,7 @@ document.body.addEventListener("change", (event) => {
       setCellReadStatus("Dates use MM-DD, for example 04-02.");
     }
   }
-  if (target.dataset.flight && (target.dataset.key === "total" || target.dataset.key === "dual")) {
+  if (target.dataset.flight && HOUR_FIELDS.includes(target.dataset.key)) {
     const normalized = normalizeHoursInput(target.value);
     if (normalized) {
       target.value = normalized;
@@ -794,7 +809,7 @@ document.body.addEventListener("change", (event) => {
       renderTotals();
       renderPreview();
     } else if (target.value.trim()) {
-      setCellReadStatus("Total and dual use hours with one decimal, for example 0.6.");
+      setCellReadStatus("Hour columns use one decimal, for example 0.6.");
     }
   }
   if (target.dataset.airport) {
@@ -1059,13 +1074,13 @@ function overlaps(a0, a1, b0, b1) {
 
 function cleanedFieldText(field, text) {
   if (field === "date") return normalizeDateInput(text) || text;
-  if (field === "total" || field === "dual") return normalizeHoursInput(text.replace("|", " ")) || text;
+  if (HOUR_FIELDS.includes(field)) return normalizeHoursInput(text.replace("|", " ")) || text;
   if (field === "from" || field === "to" || field === "route") return text.replace(/[^A-Za-z0-9 ]/g, "").toUpperCase();
   if (field === "aircraftId") {
     const digits = text.replace(/\D/g, "");
     return digits ? `N${digits.slice(-5)}` : text;
   }
-  if (field === "landings") return text.replace(/\D/g, "") || text;
+  if (field === "landings" || field === "nightLandings") return text.replace(/\D/g, "") || text;
   return text;
 }
 
@@ -1091,9 +1106,7 @@ function applyColumnLines(field, lines) {
 }
 
 function applyRowLines(flightIndex, side, lines) {
-  const fields = side === "right"
-    ? ["landings", "dual", "xc", "night", "solo", "pic", "remarks"]
-    : ["date", "aircraftId", "from", "to", "total", "landings"];
+  const fields = side === "right" ? RIGHT_FIELDS : LEFT_FIELDS;
   const bounds = boxBounds(state.ocrPoints);
   let filled = 0;
   fields.forEach((field) => {
@@ -1150,9 +1163,7 @@ async function readSelectedRegion() {
     });
   } else {
     const side = activeOcrSide();
-    const fields = side === "right"
-      ? ["landings", "dual", "xc", "night", "solo", "pic", "remarks"]
-      : ["date", "aircraftId", "from", "to", "total", "landings"];
+    const fields = side === "right" ? RIGHT_FIELDS : LEFT_FIELDS;
     fields.forEach((field) => {
       const cell = fieldBox(state.selectedRow, field);
       const points = cell && clipBoxToBounds(cell, bounds);
@@ -1186,13 +1197,13 @@ async function readSelectedCell() {
     setCellReadStatus(result.error || "Cell OCR failed.");
     return;
   }
-  if ((state.selectedCell.field === "total" || state.selectedCell.field === "dual") && !/^\d{1,2}\.\d$/.test(result.text || "")) {
+  if (HOUR_FIELDS.includes(state.selectedCell.field) && !/^\d{1,2}\.\d$/.test(result.text || "")) {
     const flight = state.flights[state.selectedCell.flight];
     flight.flags = [...new Set([...(flight.flags || []), state.selectedCell.field])];
     const cell = document.querySelector(`#flightTable [data-flight="${state.selectedCell.flight}"][data-key="${state.selectedCell.field}"]`);
     if (cell) cell.closest("td").classList.add("flag");
     const raw = result.raw || result.text || "nothing";
-    setCellReadStatus(`OCR read "${raw}". Total and dual use hours with one decimal, for example 0.6.`);
+    setCellReadStatus(`OCR read "${raw}". Hour columns use one decimal, for example 0.6.`);
     return;
   }
   if (state.selectedCell.field === "date" && !/^\d{2}-\d{2}$/.test(result.text || "")) {
@@ -1217,7 +1228,7 @@ async function readSelectedCell() {
     setCellReadStatus(`Cell read: ${result.text}. Date format is MM-DD.`);
     return;
   }
-  if ((state.selectedCell.field === "total" || state.selectedCell.field === "dual") && result.text) {
+  if (HOUR_FIELDS.includes(state.selectedCell.field) && result.text) {
     setCellReadStatus(`Cell read: ${result.text}. Hours use one decimal, for example 0.6.`);
     return;
   }

@@ -11,3 +11,6 @@ foreflight_logbook_import*.csv
 
 # Python bytecode
 __pycache__/
+
+# Local OCR scoring fixtures
+tests/

@@ -83,6 +83,7 @@ Handwriting OCR will miss cells. The paper logbook stays the record. Treat the C
 ## Export notes
 
 - Aircraft IDs are written as N-numbers when OCR finds a tail number.
-- Day landings from the paper column go to **Landing Full-Stop Day**. Split full-stop and touch-and-go in the table if you need that distinction.
+- Day landings from the paper column go to **Landing Full-Stop Day**. Night landings go to **Landing Full-Stop Night**. Split full-stop and touch-and-go in the table if you need that distinction.
+- Actual and simulated instrument hours from the left page go to **ActualInstrument** and **SimulatedInstrument**.
 - Remarks come from the OCR text on the right page. Edit them before export.
 - Route is written to the ForeFlight Route column. Use spaces between intermediate airport codes.

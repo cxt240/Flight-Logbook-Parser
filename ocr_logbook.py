@@ -162,10 +162,10 @@ def _field_score(text: str, field: str) -> tuple[int, int]:
         return (2 if re.fullmatch(r"\d{2}-\d{2}", cleaned) else 0, len(cleaned))
     if field in {"from", "to"}:
         return (2 if re.fullmatch(r"[A-Z0-9]{3,4}", cleaned) else 0, len(cleaned))
-    if field in {"total", "dual", "pic", "night", "solo", "xc"}:
+    if field in {"total", "dual", "pic", "night", "solo", "xc", "actualInstrument", "simulatedInstrument"}:
         separate = len(re.findall(r"\d+", text)) >= 2
         return (3 if separate and re.fullmatch(r"\d\.\d", cleaned) else 2 if re.fullmatch(r"\d\.\d", cleaned) else 0, len(cleaned))
-    if field == "landings":
+    if field in {"landings", "nightLandings"}:
         return (2 if re.fullmatch(r"\d{1,2}", cleaned) else 0, len(cleaned))
     if field == "aircraftId":
         return (2 if re.fullmatch(r"N\d{4,5}", cleaned) else 0, len(cleaned))
@@ -193,7 +193,7 @@ def _read_crop(crop, field: str = "") -> tuple[str, float]:
 
 def _clean_region_text(text: str, field: str) -> str:
     raw = " ".join(text.split())
-    if field in {"total", "dual", "pic", "night", "solo", "xc"}:
+    if field in {"total", "dual", "pic", "night", "solo", "xc", "actualInstrument", "simulatedInstrument"}:
         parts = re.findall(r"\d+", raw)
         if len(parts) >= 2:
             return f"{int(parts[0])}.{parts[1][0]}"
@@ -201,7 +201,7 @@ def _clean_region_text(text: str, field: str) -> str:
             return f"{parts[0][0]}.{parts[0][1]}"
         if parts:
             return raw.replace(" ", "")
-    if field == "landings":
+    if field in {"landings", "nightLandings"}:
         digits = _hour_half_digits(raw)
         return digits or raw
     if field in {"from", "to", "route"}:
@@ -313,7 +313,7 @@ def ocr_drawn_region(side: str, points: list[list[float]], field: str = "", line
         raise ValueError("Draw a box with four corners.")
     image = read_image(path)
     height, width = image.shape[:2]
-    hour_field = field in {"total", "dual", "pic", "night", "solo", "xc"}
+    hour_field = field in {"total", "dual", "pic", "night", "solo", "xc", "actualInstrument", "simulatedInstrument"}
     if hour_field:
         ordered = _order_quad(points[:4])
         ordered = [
@@ -336,7 +336,7 @@ def ocr_drawn_region(side: str, points: list[list[float]], field: str = "", line
     if hour_field and crop.size:
         trim = max(1, crop.shape[0] // 10)
         crop = crop[trim:crop.shape[0] - trim, :]
-    if field in {"total", "dual", "pic", "night", "solo", "xc"} and crop.size:
+    if field in {"total", "dual", "pic", "night", "solo", "xc", "actualInstrument", "simulatedInstrument"} and crop.size:
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         darkness = (gray < 140).mean(axis=0)
         mid = len(darkness) // 2
@@ -350,7 +350,7 @@ def ocr_drawn_region(side: str, points: list[list[float]], field: str = "", line
             right_text = right_text[-1]
         text = hours_from_pair(left_text, right_text)
         raw = f"{left_text} | {right_text}"
-        if field in {"total", "dual"}:
+        if field in {"total", "dual", "actualInstrument", "simulatedInstrument"}:
             parsed = _normalize_hours_reading(text)
             if parsed:
                 return {"text": parsed, "raw": raw, "score": (left_score + right_score) / 2, "side": side, "format": "0.0"}
@@ -366,7 +366,7 @@ def ocr_drawn_region(side: str, points: list[list[float]], field: str = "", line
             return {"text": text, "raw": raw, "score": (left_score + right_score) / 2, "side": side}
     text, score = _read_crop(crop, field)
     cleaned = _clean_region_text(text, field)
-    if field in {"total", "dual"}:
+    if field in {"total", "dual", "actualInstrument", "simulatedInstrument"}:
         parsed = _normalize_hours_reading(cleaned) or _normalize_hours_reading(text)
         if parsed:
             return {"text": parsed, "raw": text, "score": score, "side": side, "format": "0.0"}
@@ -586,9 +586,9 @@ def left_layout(image) -> dict:
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     columns = _column_edges(
         gray,
-        [0.128, 0.171, 0.219, 0.289, 0.3515, 0.413, 0.477, 0.873, 0.894, 0.957],
+        [0.128, 0.171, 0.219, 0.289, 0.3515, 0.413, 0.477, 0.619, 0.6855, 0.7528, 0.931, 0.968, 0.995],
         0.10,
-        0.98,
+        0.995,
     )
     route = _route_columns(gray)
     if len(route) == 3:
@@ -602,7 +602,10 @@ def left_layout(image) -> dict:
         "from": (columns[3], columns[4]),
         "to": (columns[4], columns[5]),
         "total": (columns[5], columns[6]),
-        "landings": (columns[7], columns[8]),
+        "actualInstrument": (columns[7], columns[8]),
+        "simulatedInstrument": (columns[8], columns[9]),
+        "landings": (columns[10], columns[11]),
+        "nightLandings": (columns[11], columns[12]),
     }
     rows = []
     for index in range(10):
@@ -619,11 +622,17 @@ def right_layout(image) -> dict:
         0.02,
         0.95,
     )
-    edges = _row_edges(gray, columns, columns[5])
+    day_night_split = _snap_column(
+        _vertical_rules(gray, int(width * 0.02), int(width * 0.95), int(height * 0.18), int(height * 0.80)),
+        width * 0.112,
+        width * 0.03,
+    )
+    edges = _row_edges(gray, columns + [day_night_split], columns[5])
     if not edges:
         return {"width": width, "height": height, "rows": []}
     fields = {
-        "landings": (columns[1], columns[2]),
+        "landings": (columns[1], day_night_split),
+        "nightLandings": (day_night_split, columns[2]),
         "dual": (columns[3], columns[4]),
         "xc": (columns[4], columns[5]),
         "night": (columns[5], columns[6]),
@@ -763,6 +772,16 @@ def row_text(row: list[dict]) -> str:
 
 def header_x(boxes: list[dict], labels: tuple[str, ...], default: float) -> float:
     for box in boxes:
+        text = re.sub(r"[^A-Z]", "", box["text"].upper())
+        if any((text == label) if len(label) <= 3 else (label in text) for label in labels):
+            return box["x"]
+    return default
+
+
+def header_x_between(boxes: list[dict], labels: tuple[str, ...], default: float, x_min: float, x_max: float) -> float:
+    for box in boxes:
+        if not (x_min <= box["x"] <= x_max):
+            continue
         text = re.sub(r"[^A-Z]", "", box["text"].upper())
         if any((text == label) if len(label) <= 3 else (label in text) for label in labels):
             return box["x"]
@@ -1249,6 +1268,7 @@ def parse_left_cells(image, page_boxes: list[dict]) -> tuple[list[dict], dict, s
 def parse_right_cells(image, page_boxes: list[dict], flights: list[dict]) -> tuple[dict, list[str]]:
     height, width = image.shape[:2]
     day_x = header_x(page_boxes, ("DAY",), width * 0.11)
+    night_landing_x = header_x_between(page_boxes, ("NIGHT",), width * 0.128, width * 0.11, width * 0.145)
     dual_x = header_x(page_boxes, ("FLIGHT",), width * 0.25)
     bands, total_band = flight_bands(row_lines(image, int(width * 0.08), int(width * 0.34), int(height * 0.16), int(height * 0.84), 0.18))
     totals = {"dual": "", "landings": ""}
@@ -1258,16 +1278,20 @@ def parse_right_cells(image, page_boxes: list[dict], flights: list[dict]) -> tup
         set_progress(74 + int(12 * (index + 1) / max(count, 1)), f"Reading landing, dual, and remarks for row {index + 1} of {count}", index + 1, count)
         y0, y1 = bands[index]
         landing_text, _ = ocr_cell(image, day_x - 95, day_x + 20, y0 + 1, y1 - 1)
+        night_landing_text, _ = ocr_cell(image, night_landing_x - 40, night_landing_x + 40, y0 + 1, y1 - 1)
         dual = cell_hours(image, (y0, y1), dual_x - 55, dual_x + 85, half=48)
         remark_text, _ = ocr_cell(image, width * 0.50, width * 0.86, y0 + 1, y1 - 1, scale=2.4)
         landing = digit_reading(landing_text)
+        night_landing = digit_reading(night_landing_text)
         if landing:
             flights[index]["landings"] = landing
+        if night_landing:
+            flights[index]["nightLandings"] = night_landing
         if dual:
             flights[index]["dual"] = dual
         if remark_text and len(remark_text) > len(flights[index].get("remarks") or ""):
             flights[index]["remarks"] = remark_text
-        raw.append(" | ".join(part for part in [landing_text, dual, remark_text] if part))
+        raw.append(" | ".join(part for part in [landing_text, night_landing_text, dual, remark_text] if part))
     if total_band:
         landing_text, _ = ocr_cell(image, day_x - 95, day_x + 25, total_band[0] + 1, total_band[1] - 1)
         totals["landings"] = digit_reading(landing_text)
@@ -1521,10 +1545,13 @@ def _run_ocr() -> dict:
                 "total": total,
                 "dual": dual,
                 "landings": landings,
+                "nightLandings": landing_value(flight.get("nightLandings", "")),
                 "pic": "",
                 "night": "",
                 "solo": "",
                 "xc": "",
+                "actualInstrument": flight.get("actualInstrument") or "",
+                "simulatedInstrument": flight.get("simulatedInstrument") or "",
                 "remarks": flight.get("remarks") or "",
                 "flags": list(dict.fromkeys(flags)),
                 "model": flight.get("model") or "",

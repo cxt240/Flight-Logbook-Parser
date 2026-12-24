@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Logbook review</title>
-  <link rel="stylesheet" href="review.css?v=region-ocr">
+  <link rel="stylesheet" href="review.css?v=instrument-cols">
 </head>
 <body>
   <header class="top">
@@ -151,10 +151,13 @@
             <th data-column="total">Total</th>
             <th data-column="dual">Dual</th>
             <th data-column="landings">Day ldg</th>
+            <th data-column="nightLandings">Night ldg</th>
             <th data-column="pic">PIC</th>
             <th data-column="night">Night</th>
             <th data-column="solo">Solo</th>
             <th data-column="xc">XC</th>
+            <th data-column="actualInstrument">Actual inst</th>
+            <th data-column="simulatedInstrument">Sim inst</th>
             <th data-column="remarks">Remarks</th>
           </tr>
         </thead>
@@ -168,12 +171,12 @@
       <h2>CSV preview</h2>
       <button type="button" id="exportPreviewBtn">Export CSV</button>
     </div>
-    <p class="hint">This preview is the ForeFlight file. Export CSV downloads it after your edits.</p>
+    <p class="hint">This preview is the ForeFlight file, including the Flights Table header. Night ldg writes to Landing Full-Stop Night. Actual inst and Sim inst write to ActualInstrument and SimulatedInstrument. Export CSV downloads the file after your edits.</p>
     <pre id="csvPreview" class="preview"></pre>
   </section>
   </div>
   </div>
 
-  <script src="review.js?v=region-ocr"></script>
+  <script src="review.js?v=instrument-cols"></script>
 </body>
 </html>
